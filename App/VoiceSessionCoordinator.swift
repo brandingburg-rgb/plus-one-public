@@ -1,0 +1,1004 @@
+import AVFoundation
+import Combine
+import Foundation
+
+struct VoicePlaybackEvidence: Equatable {
+    var song: SongKey?
+    var reference: YandexTrackReference?
+    var position: Double?
+    var generation = 0
+    var revision = 0
+    var playing = false
+    var webState = "—"
+    var snapshotSequence = 0
+    var mediaPaused: Bool?
+    var mediaIdentity: Int? = nil
+    var userPaused = false
+    var clockPosition: Double?
+    var transport = 0
+    var observation = "—"
+
+    var text: String {
+        let id = reference.map { "\($0.albumID):\($0.trackID)" } ?? "—"
+        let paused = mediaPaused.map { String($0) } ?? "unknown"
+        return "track=\(id) position=\(position ?? -1) clock=\(clockPosition ?? -1) snapshot=\(snapshotSequence) mediaPaused=\(paused) media=\(mediaIdentity ?? 0) generation=\(generation) revision=\(revision) transport=\(transport) observation=\(observation) playing=\(playing) webkit=\(webState)"
+    }
+
+    func sameSource(as current: Self) -> Bool {
+        song != nil && mediaIdentity != nil && generation == current.generation &&
+            transport == current.transport && reference == current.reference &&
+            song == current.song && mediaIdentity == current.mediaIdentity
+    }
+
+    static func continuityTarget(initial: Self?, confirmed: Self?, current: Self?, permitted: Bool) -> Self? {
+        guard permitted, let current, !current.userPaused else { return nil }
+        if current.playing, current.sameSource(as: current) { return current }
+        for candidate in [confirmed, initial].compactMap({ $0 }) where candidate.playing && candidate.sameSource(as: current) {
+            return candidate
+        }
+        return nil
+    }
+}
+
+struct VoiceMusicPause {
+    let before: VoicePlaybackEvidence
+    let transport: Int
+
+    func matches(_ now: VoicePlaybackEvidence, transport: Int) -> Bool {
+        before.generation == now.generation && self.transport == transport &&
+            before.reference == now.reference && before.song == now.song
+    }
+}
+
+enum VoiceRecoveryOwnership: String {
+    case ready, newVoiceTurn, staleRecovery, appInactive, trackEnded, queueNavigationPending
+    case playerBusy, explicitUserPause, sourceChanged, transportChanged, mediaIdentityChanged, temporaryUncertainty
+
+    var maySettle: Bool {
+        self == .queueNavigationPending || self == .playerBusy || self == .temporaryUncertainty
+    }
+
+    static func check(target: VoicePlaybackEvidence, current: VoicePlaybackEvidence,
+                      ownsRecovery: Bool, voiceBusy: Bool, appActive: Bool, ended: Bool,
+                      queuePending: Bool, playerBusy: Bool) -> Self {
+        if voiceBusy { return .newVoiceTurn }
+        if !ownsRecovery { return .staleRecovery }
+        if !appActive { return .appInactive }
+        if current.userPaused { return .explicitUserPause }
+        if ended { return .trackEnded }
+        if current.transport != target.transport { return .transportChanged }
+        if current.generation != target.generation { return .sourceChanged }
+        if let song = current.song, song != target.song { return .sourceChanged }
+        if let reference = current.reference, reference != target.reference { return .sourceChanged }
+        if let identity = current.mediaIdentity, identity != target.mediaIdentity { return .mediaIdentityChanged }
+        if queuePending { return .queueNavigationPending }
+        if playerBusy { return .playerBusy }
+        return target.sameSource(as: current) ? .ready : .temporaryUncertainty
+    }
+}
+
+enum VoiceCommandOutcome: String {
+    case accepted, pending, confirmed, unavailable, failed, cancelled
+}
+
+/// How +ONE speaks after a music action. `confirming` is the v10.5.x behaviour
+/// that repeats every prepared line; `silentSuccess` executes an obvious,
+/// successful music action without announcing it, and only speaks errors,
+/// ambiguity, clarifications or content answers (§12).
+enum VoiceResponsePolicy: Equatable {
+    case confirming
+    case silentSuccess
+
+    /// True when this intent is an obvious music action whose success should be
+    /// acknowledged by the action itself, not by speech.
+    func successIsSilent(_ intent: VoiceIntent) -> Bool {
+        guard self == .silentSuccess else { return false }
+        switch intent {
+        case .playMusic, .pause, .resume, .next, .previous, .like, .dislike, .playQuery:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+// MARK: - Voice command routing
+//
+// The voice layer talks to the existing music controller only through the
+// typed `MusicCommand` perimeter. The view supplies the routing object; the
+// coordinator never runs raw JavaScript and never invents track ids.
+
+@MainActor
+protocol VoiceCommandRouting: MusicCommandHandling, AnyObject {
+    /// Resolves a spoken track request against the official catalog,
+    /// asynchronously, and reports whether the match is unambiguous.
+    func resolveCatalog(_ query: String,
+                        completion: @escaping (VoiceCatalogResolution) -> Void)
+    /// Temporarily quiets the music before the microphone opens, using the
+    /// existing typed commands with the view's own safety guards. Returns a
+    /// short label for the report.
+    func beginVoiceDucking() -> String
+    func beginVoiceDucking(turn: UUID) async -> String
+    /// Restores the music after the answer, on error or on cancel. The view
+    /// applies the resume guards; music is never self-started.
+    func endVoiceDucking(allowResume: Bool)
+    func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String)
+    func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String, continuity: VoicePlaybackEvidence?)
+    func observePlayback() -> VoicePlaybackEvidence?
+    func outcome(for command: MusicCommand, before: VoicePlaybackEvidence?) -> VoiceCommandOutcome
+    func abandon(_ command: MusicCommand, before: VoicePlaybackEvidence?)
+}
+
+extension VoiceCommandRouting {
+    func beginVoiceDucking(turn: UUID) async -> String { beginVoiceDucking() }
+    func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String) {
+        endVoiceDucking(allowResume: allowResume)
+    }
+    func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String, continuity: VoicePlaybackEvidence?) {
+        endVoiceDucking(turn: turn, allowResume: allowResume, reason: reason)
+    }
+    func abandon(_ command: MusicCommand, before: VoicePlaybackEvidence?) {}
+}
+
+/// A small class bridge the SwiftUI view fills with its own `perform`, catalog
+/// search and ducking closures. Being a class it can be held weakly by the
+/// coordinator without retaining a view copy.
+@MainActor
+final class VoiceCommandBridge: VoiceCommandRouting {
+    var onCommand: ((MusicCommand) -> MusicCommandResult)?
+    var onResolve: ((String, @escaping (VoiceCatalogResolution) -> Void) -> Void)?
+    var onBeginDuck: (() -> String)?
+    var onEndDuck: ((Bool) -> Void)?
+    var onBeginTurnDuck: ((UUID) async -> String)?
+    var onEndTurnDuck: ((UUID, Bool, String, VoicePlaybackEvidence?) -> Void)?
+    var onObserve: (() -> VoicePlaybackEvidence)?
+    var onOutcome: ((MusicCommand, VoicePlaybackEvidence?) -> VoiceCommandOutcome)?
+    var onAbandon: ((MusicCommand, VoicePlaybackEvidence?) -> Void)?
+
+    func perform(_ command: MusicCommand) -> MusicCommandResult {
+        onCommand?(command) ?? .unavailable
+    }
+
+    func resolveCatalog(_ query: String,
+                        completion: @escaping (VoiceCatalogResolution) -> Void) {
+        guard let onResolve else { completion(.failed); return }
+        onResolve(query, completion)
+    }
+
+    func beginVoiceDucking() -> String { onBeginDuck?() ?? "none" }
+
+    func endVoiceDucking(allowResume: Bool) { onEndDuck?(allowResume) }
+    func beginVoiceDucking(turn: UUID) async -> String {
+        await onBeginTurnDuck?(turn) ?? beginVoiceDucking()
+    }
+    func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String) {
+        endVoiceDucking(turn: turn, allowResume: allowResume, reason: reason, continuity: nil)
+    }
+    func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String, continuity: VoicePlaybackEvidence?) {
+        if let onEndTurnDuck { onEndTurnDuck(turn, allowResume, reason, continuity) }
+        else { endVoiceDucking(allowResume: allowResume) }
+    }
+    func observePlayback() -> VoicePlaybackEvidence? { onObserve?() }
+    func outcome(for command: MusicCommand, before: VoicePlaybackEvidence?) -> VoiceCommandOutcome {
+        onOutcome?(command, before) ?? .unavailable
+    }
+    func abandon(_ command: MusicCommand, before: VoicePlaybackEvidence?) { onAbandon?(command, before) }
+}
+
+// MARK: - Voice session coordinator
+//
+// The single owner of one voice turn. It is deliberately button-driven: the
+// coordinator opens the microphone only on `start`, closes it on the first
+// final result, and releases everything on finish/cancel/stop. It never keeps a
+// running record of the person's speech, and it never reacts to its own
+// synthesized output.
+//
+// Music ducking: `duckOthers` does not reliably attenuate the app's own music
+// WebView, so +ONE uses a controlled temporary pause through the existing typed
+// `MusicCommand`. The music is restored only when it was playing before, the
+// person did not ask to keep it stopped, and the voice command did not itself
+// change the transport. +ONE never self-starts music and never recreates the
+// main music WebView.
+
+@MainActor
+enum VoiceState: Equatable {
+    case idle
+    case requestingPermission
+    case listening
+    case recognizing
+    case finalizing
+    case thinking
+    case speaking
+    case error(String)
+    case cancelled
+
+    /// Short, localized label for the Plusik area and accessibility.
+    var label: String {
+        switch self {
+        case .idle: return "Плюсик отдыхает"
+        case .requestingPermission: return "Нужно разрешение"
+        case .listening: return "Слушаю"
+        case .recognizing: return "Распознаю"
+        case .finalizing: return "Завершаю фразу"
+        case .thinking: return "Думаю"
+        case .speaking: return "Говорю"
+        case .error: return "Ошибка"
+        case .cancelled: return "Отменено"
+        }
+    }
+
+    var isBusy: Bool {
+        switch self {
+        case .idle, .error, .cancelled: return false
+        default: return true
+        }
+    }
+}
+
+/// Honest, copyable voice telemetry. It never stores the transcript.
+struct VoiceDiagnostics: Equatable {
+    var sessionID = "—"
+    var events: [String] = []
+    var partials = 0
+    var finalReceived = false
+    var endpoint = "—"
+    var endedAudio = false
+    var tapInstalled = false
+    var recognitionStart = "—"
+    var commandOutcome = "—"
+    var synthesis = "—"
+    var audioDuring = "—"
+    var routeBefore = "—"
+    var routeCapture = "—"
+    var routeSpeech = "—"
+    var restoreError = "none"
+    var microphone = "—"
+    var speechPermission = "—"
+    var locale = "ru-RU"
+    var localeAvailable = false
+    var onDeviceAvailable = false
+    var mode = "—"
+    var engineRunning = false
+    var recognitionTaskActive = false
+    var sessionLifecycle = "—"
+    var sessionRetainedAfterTurn = false
+    var sampleRateBefore = 0
+    var sampleRateDuring = 0
+    var sampleRateAfter = 0
+    var intent = "—"
+    var parameters = "—"
+    var recognitionMs = 0
+    var commandMs = 0
+    var answerMs = 0
+    var lastError = "none"
+    var musicBefore = "—"
+    var musicAfter = "—"
+    var ducking = "—"
+    var route = "—"
+
+    var text: String {
+        [
+            "+ONE v10.5.6 · голос",
+            "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
+            "microphone=\(microphone)",
+            "speech=\(speechPermission)",
+            "locale=\(locale) available=\(localeAvailable)",
+            "onDevice=\(onDeviceAvailable) mode=\(mode)",
+            "captureEngineRunning=\(engineRunning) microphoneTapInstalled=\(tapInstalled) recognitionTaskActive=\(recognitionTaskActive)",
+            "endAudio=\(endedAudio) endpoint=\(endpoint) partials=\(partials) final=\(finalReceived) recognitionStart=\(recognitionStart)",
+            "intent=\(intent) parameters=\(parameters)",
+            "recognitionMs=\(recognitionMs) commandMs=\(commandMs) answerMs=\(answerMs)",
+            "error=\(lastError)",
+            "musicBefore=\(musicBefore)",
+            "musicAfter=\(musicAfter)",
+            "ducking=\(ducking)",
+            "command=\(commandOutcome) synthesis=\(synthesis) restoreError=\(restoreError)",
+            "audioDuring=\(audioDuring)",
+            "\(sessionLifecycle) sessionRetainedAfterTurn=\(sessionRetainedAfterTurn)",
+            "sampleRateBefore=\(sampleRateBefore) sampleRateDuring=\(sampleRateDuring) sampleRateAfter=\(sampleRateAfter)",
+            "routes before=\(routeBefore) capture=\(routeCapture) synthesis=\(routeSpeech) after=\(route)",
+        ].joined(separator: "\n")
+    }
+}
+
+struct VoiceEndpoint {
+    var silence: TimeInterval = 1.1
+    var noSpeech: TimeInterval = 5
+    var maximum: TimeInterval = 14
+    var finalWait: TimeInterval = 2
+    var poll: TimeInterval = 0.1
+    var commandWait: TimeInterval = 18
+    var lastSound: TimeInterval?
+    var interactionLimit: TimeInterval = 55
+    var retryLimit = 2
+
+    func reason(now: TimeInterval, since start: TimeInterval, hasText: Bool) -> String? {
+        if now - start >= maximum { return "absolute-limit" }
+        if let lastSound, hasText, now - lastSound >= silence { return "silence" }
+        if lastSound == nil, !hasText, now - start >= noSpeech { return "no-speech" }
+        return nil
+    }
+}
+
+@MainActor
+final class VoiceSessionCoordinator: ObservableObject {
+    @Published private(set) var state: VoiceState = .idle {
+        didSet { if oldValue != state { note(state.label) } }
+    }
+    @Published private(set) var recognizedText = ""
+    @Published private(set) var answer = ""
+    @Published private(set) var diagnostics = VoiceDiagnostics()
+    private var recentDiagnostics: [VoiceDiagnostics] = []
+    var report: String {
+        ([diagnostics] + Array(recentDiagnostics.reversed())).map(\.text).joined(separator: "\n\n")
+    }
+
+    private let speech: SpeechRecognizing
+    private let synthesis: SpeechSynthesizing
+    private let audioSession: VoiceAudioSessionControlling
+    private weak var router: VoiceCommandRouting?
+    private var endpoint: VoiceEndpoint
+    private let policy: VoiceResponsePolicy
+    private var sessionID: UUID?
+    private var duckTurn: UUID?
+    private var originalMusic: VoicePlaybackEvidence?
+    private var confirmedMusic: VoicePlaybackEvidence?
+    private var recognitionID: UUID?
+    private var timer: Task<Void, Never>?
+    private var commandTask: Task<Void, Never>?
+    private var interactionTimer: Task<Void, Never>?
+    private var activeCommand: (MusicCommand, VoicePlaybackEvidence?)?
+    private var attempts = 0
+    private var listenAfterSpeech = false
+    private var choices: [CatalogTrack] = []
+    private var turnStart = Date()
+    private var recognitionStarted: TimeInterval?
+    private var commandStarted: Date?
+    private var beforeDucking: VoicePlaybackEvidence?
+    private var audioOwned = false
+    private var duckOwned = false
+    private var keepMusicStopped = false
+    private var resumeSafe = true
+    /// True while the current intent is an obvious music action whose success
+    /// must stay silent under the `silentSuccess` policy.
+    private var silentSuccess = false
+
+    init(
+        speech: SpeechRecognizing, synthesis: SpeechSynthesizing,
+        audioSession: VoiceAudioSessionControlling, endpoint: VoiceEndpoint = VoiceEndpoint(),
+        policy: VoiceResponsePolicy = .confirming
+    ) {
+        self.speech = speech
+        self.synthesis = synthesis
+        self.audioSession = audioSession
+        self.endpoint = endpoint
+        self.policy = policy
+        speech.setEngineCheckpoint { [weak self] in self?.audioCheckpoint($0) }
+        speech.onTranscript = { [weak self] id, text, final in self?.receive(id, text: text, isFinal: final) }
+        speech.onError = { [weak self] id, error in
+            guard let self, id == self.recognitionID, self.isRecognizing else { return }
+            self.failRecognition(error)
+        }
+        speech.onSound = { [weak self] id, instant in
+            guard let self, id == self.recognitionID, self.isCapturing else { return }
+            self.endpoint.lastSound = max(self.endpoint.lastSound ?? 0, instant)
+        }
+        synthesis.onStart = { [weak self] in
+            guard let self, self.state == .speaking else { return }
+            self.diagnostics.synthesis = "started \(self.synthesis.voiceDescription)"
+            self.diagnostics.routeSpeech = self.audioSession.routeReport
+            self.note("synthesis-started")
+        }
+        synthesis.onFinish = { [weak self] in self?.finishSpeech(error: nil) }
+        synthesis.onFailure = { [weak self] reason in self?.finishSpeech(error: reason) }
+    }
+
+    func attach(router: VoiceCommandRouting) { self.router = router }
+
+    var musicAudioReport: String { audioSession.lifecycleReport }
+
+    func prepareMusicAudio() {
+        // A voice turn in fallback mode owns its own configuration until release.
+        guard !state.isBusy || audioSession.ownsMusicSession else { return }
+        do { try audioSession.prepareMusicSession() }
+        catch { note("prepare-music-error code=\((error as NSError).code) \(audioSession.lifecycleReport)") }
+    }
+
+    func endMusicAudio(reason: String) {
+        if state.isBusy { endTurn(reason: reason, allowResume: false) }
+        audioSession.endMusicSession(reason: reason)
+        diagnostics.sessionLifecycle = audioSession.lifecycleReport
+    }
+
+    static func live(allowsNetworkRecognition: @escaping () -> Bool,
+                     policy: VoiceResponsePolicy = .confirming) -> VoiceSessionCoordinator {
+        VoiceSessionCoordinator(
+            speech: SpeechRecognitionService(allowsNetworkRecognition: allowsNetworkRecognition),
+            synthesis: SpeechSynthesisService(),
+            audioSession: SystemVoiceAudioSession(),
+            policy: policy
+        )
+    }
+
+    var isListening: Bool { state.isBusy }
+    var isCapturing: Bool { state == .listening || state == .recognizing }
+    var isRecognizing: Bool { isCapturing || state == .finalizing }
+    var buttonLabel: String {
+        isCapturing ? "Завершить фразу" : (state.isBusy ? "Отменить голос" : "Слушать голос")
+    }
+
+    func toggle() {
+        if isCapturing { stopListening() }
+        else if state.isBusy { cancel() }
+        else { start() }
+    }
+
+    private func beginTurn() -> UUID {
+        let id = UUID()
+        sessionID = id
+        recognitionID = nil
+        attempts = 0
+        choices = []
+        listenAfterSpeech = false
+        activeCommand = nil
+        if diagnostics.sessionID != "—" {
+            recentDiagnostics.append(diagnostics)
+            if recentDiagnostics.count > 6 { recentDiagnostics.removeFirst() }
+        }
+        diagnostics = VoiceDiagnostics()
+        diagnostics.sessionID = id.uuidString
+        diagnostics.musicBefore = audioSession.current.text
+        diagnostics.routeBefore = audioSession.routeReport
+        diagnostics.sessionLifecycle = audioSession.lifecycleReport
+        diagnostics.sampleRateBefore = audioSession.sampleRate
+        note("audioSessionBeforeTurn \(diagnostics.sessionLifecycle)")
+        recognizedText = ""
+        answer = ""
+        turnStart = Date()
+        recognitionStarted = nil
+        commandStarted = nil
+        beforeDucking = nil
+        originalMusic = nil
+        confirmedMusic = nil
+        endpoint.lastSound = nil
+        audioOwned = false
+        duckOwned = false
+        keepMusicStopped = false
+        resumeSafe = true
+        silentSuccess = false
+        interactionTimer?.cancel()
+        interactionTimer = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: .seconds(self.endpoint.interactionLimit))
+            guard !Task.isCancelled, self.sessionID == id else { return }
+            self.endTurn(reason: "interaction-timeout", allowResume: true)
+            self.answer = "Время голосового хода истекло."
+        }
+        return id
+    }
+
+    func start() {
+        guard !state.isBusy else { return }
+        let id = beginTurn()
+        state = .requestingPermission
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.speech.prepare()
+                guard self.sessionID == id else { return }
+                await self.quietMusic()
+                guard self.sessionID == id else { return }
+                await self.capture(turn: id)
+            } catch {
+                guard self.sessionID == id else { return }
+                self.failRecognition(error as? SpeechRecognitionError ?? .audioEngine)
+            }
+        }
+    }
+
+    private func capture(turn: UUID) async {
+        guard sessionID == turn else { return }
+        let captureID = UUID()
+        attempts += 1
+        recognitionID = captureID
+        recognizedText = ""
+        endpoint.lastSound = nil
+        diagnostics.endpoint = "—"
+        diagnostics.partials = 0
+        diagnostics.finalReceived = false
+        state = .requestingPermission
+        do {
+            audioOwned = true
+            audioCheckpoint("capture-activation:before")
+            try audioSession.activateForVoice()
+            audioCheckpoint("capture-activation:after")
+            for step in 0...4 {
+                guard sessionID == turn, recognitionID == captureID else { return }
+                diagnostics.routeCapture = audioSession.routeReport
+                do { try audioSession.validateCaptureRoute(); break }
+                catch {
+                    if step == 4 { throw error }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            diagnostics.audioDuring = audioSession.current.text
+            diagnostics.sampleRateDuring = audioSession.sampleRate
+            state = .listening
+            recognitionStarted = ProcessInfo.processInfo.systemUptime
+            diagnostics.recognitionStart = ISO8601DateFormatter().string(from: Date())
+            note("capture-start attempt=\(attempts) id=\(captureID)")
+            audioCheckpoint("engine-start:before")
+            try speech.start(sessionID: captureID)
+            audioCheckpoint("engine-start:after")
+            refreshSpeechDiagnostics()
+            if isCapturing { watchEndpoint(captureID) }
+        } catch {
+            guard sessionID == turn else { return }
+            diagnostics.routeCapture = audioSession.routeReport
+            note("capture-error code=\((error as NSError).code)")
+            failRecognition(error as? SpeechRecognitionError ?? .audioEngine)
+        }
+    }
+
+    func testVoice() {
+        guard !state.isBusy else { return }
+        let id = beginTurn()
+        state = .thinking
+        note("synthesis-test")
+        Task { [weak self] in
+            guard let self, self.sessionID == id else { return }
+            await self.quietMusic()
+            guard self.sessionID == id else { return }
+            self.speak(VoiceLines.greeting)
+        }
+    }
+
+    private func quietMusic() async {
+        beforeDucking = router?.observePlayback()
+        if !duckOwned { originalMusic = beforeDucking }
+        guard let router, let id = sessionID else { return }
+        duckTurn = id
+        duckOwned = true
+        let mode = await router.beginVoiceDucking(turn: id)
+        guard id == sessionID else { return }
+        diagnostics.ducking = mode
+        if let beforeDucking { note("media-before \(beforeDucking.text)") }
+        guard !mode.hasPrefix("duckingMode=ducking"), beforeDucking?.playing == true else { return }
+        for _ in 0..<12 {
+            guard id == sessionID else { return }
+            if router.observePlayback()?.playing == false {
+                note("music-pause-observed")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(75))
+        }
+        if id == sessionID { note("music-pause-unconfirmed") }
+    }
+
+    private func watchEndpoint(_ id: UUID) {
+        timer?.cancel()
+        timer = Task { [weak self] in
+            while let self, self.recognitionID == id, self.isCapturing && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(self.endpoint.poll))
+                guard !Task.isCancelled, self.recognitionID == id, self.isCapturing,
+                      let started = self.recognitionStarted else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if let reason = self.endpoint.reason(now: now, since: started, hasText: !self.recognizedText.isEmpty) {
+                    self.finalizePhrase(reason)
+                    return
+                }
+            }
+        }
+    }
+
+    func stopListening() { finalizePhrase("manual") }
+
+    private func finalizePhrase(_ reason: String) {
+        guard isCapturing, let id = recognitionID else { return }
+        diagnostics.endpoint = reason
+        state = .finalizing
+        timer?.cancel()
+        speech.stop()
+        refreshSpeechDiagnostics()
+        guard state == .finalizing else { return }
+        timer = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: .seconds(self.endpoint.finalWait))
+            guard !Task.isCancelled, self.recognitionID == id, self.state == .finalizing else { return }
+            self.diagnostics.lastError = "final-timeout"
+            self.note("final-timeout")
+            self.speech.cancel()
+            self.speak(self.recognizedText.isEmpty ? "Я не услышал фразу. Попробуй ещё раз." : "Фраза не завершилась. Повтори команду.")
+        }
+    }
+
+    func cancel() { endTurn(reason: "cancelled", allowResume: true) }
+
+    func handleInterruption(reason: String = "interruption") {
+        if reason == "system-interruption" { audioSession.invalidateActivation(reason: reason) }
+        endTurn(reason: reason, allowResume: false)
+    }
+
+    func recordRouteChange(_ reason: String, abort: Bool, deviceChanged: Bool = false) {
+        if deviceChanged { audioSession.updateRouteExpectation() }
+        guard state.isBusy else { return }
+        note("route-change=\(reason) \(audioSession.routeReport)")
+        if abort { handleInterruption(reason: "route-disconnected") }
+        else if isCapturing {
+            do { try audioSession.validateCaptureRoute() }
+            catch {
+                endTurn(reason: "capture-route-mismatch", allowResume: false)
+                answer = VoiceLines.routeUnavailable
+            }
+        }
+    }
+
+    private func endTurn(reason: String, allowResume: Bool) {
+        guard state.isBusy else { return }
+        sessionID = nil
+        recognitionID = nil
+        interactionTimer?.cancel()
+        timer?.cancel()
+        commandTask?.cancel()
+        if let (command, before) = activeCommand { router?.abandon(command, before: before) }
+        activeCommand = nil
+        note(reason)
+        diagnostics.commandOutcome = VoiceCommandOutcome.cancelled.rawValue
+        if isRecognizing { speech.cancel() }
+        synthesis.stop()
+        release(allowResume: allowResume, reason: reason)
+        recognizedText = ""
+        state = allowResume ? .cancelled : .idle
+        answer = allowResume ? VoiceLines.cancelled : ""
+    }
+
+    private func receive(_ id: UUID, text: String, isFinal: Bool) {
+        guard id == recognitionID, isRecognizing else { return }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        recognizedText = text
+        refreshSpeechDiagnostics()
+        if !isFinal {
+            diagnostics.partials += 1
+            if isCapturing { state = .recognizing }
+            return
+        }
+        timer?.cancel()
+        recognitionID = nil
+        diagnostics.finalReceived = true
+        note("capture-final attempt=\(attempts)")
+        if diagnostics.endpoint == "—" { diagnostics.endpoint = "recognizer-final" }
+        if let recognitionStarted {
+            diagnostics.recognitionMs = Int((ProcessInfo.processInfo.systemUptime - recognitionStarted) * 1000)
+        }
+        state = .thinking
+        commandStarted = Date()
+        guard !text.isEmpty else {
+            speak("Я не услышал фразу. Попробуй ещё раз.")
+            return
+        }
+        let intent = VoiceIntentParser.parse(text)
+        if !choices.isEmpty, intent != .finishConversation {
+            if intent == .repeatPrompt {
+                offerChoices(choices)
+            } else if let track = VoiceIntentParser.clarification(text, choices: choices) {
+                choices = []
+                play(track)
+            } else {
+                askAgain("Назови номер подходящей записи.", reason: "clarification-unmatched")
+            }
+            return
+        }
+        run(intent)
+    }
+
+    private func run(_ intent: VoiceIntent) {
+        diagnostics.intent = intent.name
+        silentSuccess = policy.successIsSilent(intent)
+        switch intent {
+        case .unknown: askAgain(VoiceLines.unknown, reason: "unknown-command")
+        case .repeatPrompt: askAgain("Слушаю. Повтори команду.", reason: "repeat-request")
+        case .finishConversation: endTurn(reason: "conversation-finished", allowResume: true)
+        case .greeting: speak(VoiceLines.greeting)
+        case .playMusic: execute(.startFlow, response: VoiceLines.playingMusic, startsMusic: true)
+        case .pause:
+            keepMusicStopped = true
+            execute(.pause, response: VoiceLines.paused)
+        case .resume: execute(.resume, response: VoiceLines.resumed, startsMusic: true)
+        case .next: execute(.next, response: VoiceLines.next, startsMusic: true)
+        case .previous: execute(.previous, response: VoiceLines.previous, startsMusic: true)
+        case .nowPlaying: speak(describeNowPlaying())
+        case .like: execute(.like, response: VoiceLines.liked)
+        case .dislike: execute(.dislike, response: VoiceLines.disliked)
+        case .openKaraoke: execute(.screen(.karaoke), response: VoiceLines.karaoke)
+        case .backToMusic: execute(.screen(.music), response: VoiceLines.backToMusic)
+        case let .playQuery(query):
+            diagnostics.parameters = "catalog-query"
+            diagnostics.commandOutcome = VoiceCommandOutcome.pending.rawValue
+            guard let router, let id = sessionID else { speak(VoiceLines.notFound); return }
+            commandTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(19))
+                guard !Task.isCancelled, let self, self.sessionID == id, self.state == .thinking else { return }
+                self.diagnostics.commandOutcome = VoiceCommandOutcome.failed.rawValue
+                self.speak(VoiceLines.notFound)
+            }
+            router.resolveCatalog(query) { [weak self] result in
+                guard let self, id == self.sessionID, self.state == .thinking else { return }
+                self.commandTask?.cancel()
+                if case let .resolved(track) = result {
+                    self.play(track)
+                } else {
+                    self.diagnostics.commandOutcome = VoiceCommandOutcome.failed.rawValue
+                    switch result {
+                    case let .choices(options):
+                        self.offerChoices(options)
+                    case .ambiguous: self.speak(VoiceLines.ambiguous)
+                    default: self.speak(VoiceLines.notFound)
+                    }
+                }
+            }
+        }
+    }
+
+    private func play(_ track: CatalogTrack) {
+        guard let reference = track.reference else { speak(VoiceLines.notFound); return }
+        silentSuccess = policy.successIsSilent(.playQuery(""))
+        execute(.playReference(reference), response: "Ставлю \(track.artist), \(track.title)", startsMusic: true)
+    }
+
+    private func offerChoices(_ options: [CatalogTrack]) {
+        choices = options
+        let labels = options.enumerated().map { index, track in
+            let sharedLabel = options.contains {
+                $0.trackID != track.trackID && $0.artist == track.artist && $0.title == track.title
+            }
+            let edition = sharedLabel ? ", альбом \(track.albumID)" : ""
+            return "\(index + 1). \(track.artist) — \(track.title)\(edition)"
+        }
+        askAgain("Есть несколько вариантов. \(labels.joined(separator: ". ")). Назови номер.",
+                 reason: "catalog-choices")
+    }
+
+    private func askAgain(_ text: String, reason: String) {
+        listenAfterSpeech = attempts <= endpoint.retryLimit
+        note("retry attempt=\(attempts) reason=\(reason) allowed=\(listenAfterSpeech)")
+        speak(listenAfterSpeech ? text : "Не получилось понять команду. Голосовой ход завершён.")
+    }
+
+    private func execute(_ command: MusicCommand, response: String, startsMusic: Bool = false) {
+        guard let router, let id = sessionID else {
+            diagnostics.commandOutcome = VoiceCommandOutcome.unavailable.rawValue
+            speak("Команда сейчас недоступна.")
+            return
+        }
+        if startsMusic, !audioSession.ownsMusicSession,
+           !diagnostics.ducking.hasPrefix("duckingMode=ducking"), !restoreAudio(reactivate: true) {
+            diagnostics.commandOutcome = VoiceCommandOutcome.failed.rawValue
+            speak("Не получилось восстановить звуковую сессию.")
+            return
+        }
+        let before = router.observePlayback()
+        let result = router.perform(command)
+        switch result {
+        case .accepted: diagnostics.commandOutcome = VoiceCommandOutcome.accepted.rawValue
+        case .pending, .searching: diagnostics.commandOutcome = VoiceCommandOutcome.pending.rawValue
+        default:
+            diagnostics.commandOutcome = VoiceCommandOutcome.unavailable.rawValue
+            speak("Команда сейчас недоступна.")
+            return
+        }
+        note("command-\(diagnostics.commandOutcome)")
+        activeCommand = (command, before)
+        commandTask = Task { [weak self, weak router] in
+            guard let self, let router else { return }
+            let deadline = ProcessInfo.processInfo.systemUptime + self.endpoint.commandWait
+            var verdict = router.outcome(for: command, before: before)
+            while verdict == .pending || verdict == .accepted {
+                guard self.sessionID == id, !Task.isCancelled else { return }
+                if ProcessInfo.processInfo.systemUptime >= deadline { verdict = .failed; break }
+                try? await Task.sleep(for: .milliseconds(125))
+                verdict = router.outcome(for: command, before: before)
+            }
+            guard self.sessionID == id, !Task.isCancelled else { return }
+            self.diagnostics.commandOutcome = verdict.rawValue
+            self.activeCommand = nil
+            if verdict == .confirmed {
+                if startsMusic {
+                    self.confirmedMusic = router.observePlayback()
+                    if !self.diagnostics.ducking.hasPrefix("duckingMode=ducking") { await self.quietMusic() }
+                }
+                guard self.sessionID == id else { return }
+                if self.silentSuccess {
+                    self.finishSilently()
+                } else {
+                    self.speak(response)
+                }
+            } else {
+                router.abandon(command, before: before)
+                self.speak("Не удалось подтвердить выполнение команды.")
+            }
+        }
+    }
+
+    private func describeNowPlaying() -> String {
+        if let beforeDucking, let song = beforeDucking.song {
+            return beforeDucking.playing ? "Сейчас играет: \(song.artist), \(song.title)" : "На паузе: \(song.artist), \(song.title)"
+        }
+        guard let result = router?.perform(.status), case let .status(track?, playing, _) = result else {
+            return VoiceLines.nothingPlaying
+        }
+        return playing ? "Сейчас играет: \(track.artist), \(track.title)" : "На паузе: \(track.artist), \(track.title)"
+    }
+
+    private func speak(_ text: String) {
+        timer?.cancel()
+        answer = text
+        if let commandStarted { diagnostics.commandMs = Int(Date().timeIntervalSince(commandStarted) * 1000) }
+        diagnostics.answerMs = Int(Date().timeIntervalSince(turnStart) * 1000)
+        state = .speaking
+        do {
+            if audioSession.ownsMusicSession || !listenAfterSpeech || !audioOwned {
+                let preserve = audioOwned && diagnostics.ducking.hasPrefix("duckingMode=ducking")
+                audioOwned = true
+                try audioSession.activateForSpeech(preservingCaptureCategory: preserve)
+            }
+        } catch {
+            diagnostics.routeSpeech = audioSession.routeReport
+            if error as? SpeechRecognitionError == .speechRouteMismatch {
+                answer = "Колонка недоступна для ответа. Проверь подключение Bluetooth."
+            }
+            finishSpeech(error: "speech-audio-session:\((error as NSError).code)")
+            return
+        }
+        diagnostics.routeSpeech = audioSession.routeReport
+        if diagnostics.sampleRateDuring == 0 { diagnostics.sampleRateDuring = audioSession.sampleRate }
+        diagnostics.synthesis = "requested \(synthesis.voiceDescription)"
+        note("ttsVolume=1.0")
+        let id = sessionID
+        timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled, let self, self.sessionID == id, self.state == .speaking else { return }
+            self.finishSpeech(error: "synthesis-timeout")
+        }
+        synthesis.speak(text)
+    }
+
+    private func finishSpeech(error: String?) {
+        guard state == .speaking else { return }
+        timer?.cancel()
+        diagnostics.synthesis = error ?? "finished"
+        if let error {
+            diagnostics.lastError = error
+            synthesis.stop()
+        }
+        note("synthesis-\(diagnostics.synthesis)")
+        if listenAfterSpeech, error == nil, let id = sessionID {
+            listenAfterSpeech = false
+            state = .requestingPermission
+            note("retry-after-synthesis")
+            Task { [weak self] in await self?.capture(turn: id) }
+            return
+        }
+        sessionID = nil
+        recognitionID = nil
+        interactionTimer?.cancel()
+        release(allowResume: true, reason: error ?? "finished")
+        recognizedText = ""
+        state = .idle
+    }
+
+    /// Closes a turn after an obvious music action succeeded without speaking
+    /// (§12). It restores the audio session and ducking exactly like a spoken
+    /// answer, but never opens the synthesizer and never sets an answer.
+    private func finishSilently() {
+        guard state == .thinking || state == .finalizing else { return }
+        timer?.cancel()
+        diagnostics.synthesis = "silent"
+        note("silent-success")
+        sessionID = nil
+        recognitionID = nil
+        interactionTimer?.cancel()
+        release(allowResume: true, reason: "silent-success")
+        recognizedText = ""
+        state = .idle
+    }
+
+    private func failRecognition(_ error: SpeechRecognitionError) {
+        if isRecognizing { speech.cancel() }
+        diagnostics.lastError = error.category
+        refreshSpeechDiagnostics()
+        switch error {
+        case .microphoneDenied, .speechDenied: speak(VoiceLines.permissionDenied)
+        case .onDeviceUnavailable: speak(VoiceLines.networkConsent)
+        case .builtInInputUnavailable, .captureRouteMismatch:
+            endTurn(reason: error.category, allowResume: true)
+            answer = VoiceLines.routeUnavailable
+        case .recognition where recognizedText.isEmpty: speak("Я не услышал фразу. Попробуй ещё раз.")
+        case .recognition: speak("Не получилось завершить фразу. Попробуй ещё раз.")
+        default: speak(VoiceLines.unavailable)
+        }
+    }
+
+    private func restoreAudio(reactivate: Bool) -> Bool {
+        guard audioOwned else { return resumeSafe }
+        let restored = audioSession.restore(reactivate: reactivate) { [weak self] stage in
+            self?.audioCheckpoint(stage)
+        }
+        audioOwned = !restored
+        resumeSafe = resumeSafe && restored
+        diagnostics.musicAfter = audioSession.musicSessionAfter
+        diagnostics.restoreError = audioSession.restoreError
+        diagnostics.route = audioSession.routeReport
+        note("audio-restore \(reactivate ? "keep-active" : "deactivate") \(restored ? "ok" : "failed")")
+        return restored
+    }
+
+    private func release(allowResume: Bool, reason: String) {
+        if speech.diagnostics.engineRunning || speech.diagnostics.tapInstalled || speech.diagnostics.recognitionTaskActive {
+            speech.cancel()
+        }
+        let canResume = allowResume && !keepMusicStopped
+        let current = router?.observePlayback()
+        let ducking = diagnostics.ducking.hasPrefix("duckingMode=ducking")
+        let continuity = ducking ? VoicePlaybackEvidence.continuityTarget(
+            initial: originalMusic, confirmed: confirmedMusic, current: current, permitted: canResume
+        ) : nil
+        let playing = ducking ? (continuity != nil || current?.playing == true) : beforeDucking?.playing == true
+        note("original=\(originalMusic?.playing == true ? "play" : "pause") finalPlaybackIntent=\(continuity != nil || (canResume && playing) ? "play" : (canResume ? "keep" : "no-restart")) reason=\(reason)")
+        let restored: Bool
+        if audioSession.ownsMusicSession {
+            audioOwned = false
+            diagnostics.musicAfter = audioSession.current.text
+            diagnostics.route = audioSession.routeReport
+            diagnostics.sessionRetainedAfterTurn = true
+            audioCheckpoint("voice-turn-ended-session-retained")
+            restored = true
+        } else {
+            audioCheckpoint("restore:before")
+            restored = restoreAudio(reactivate: canResume && playing == true)
+            audioCheckpoint("restore:after")
+        }
+        diagnostics.sessionLifecycle = audioSession.lifecycleReport
+        diagnostics.sampleRateAfter = audioSession.sampleRate
+        if duckOwned, let duckTurn {
+            duckOwned = false
+            self.duckTurn = nil
+            router?.endVoiceDucking(turn: duckTurn, allowResume: canResume && restored && resumeSafe, reason: reason,
+                                    continuity: restored && resumeSafe ? continuity : nil)
+        }
+        refreshSpeechDiagnostics()
+    }
+
+    private func audioCheckpoint(_ stage: String) {
+        let time = Int64(Date().timeIntervalSince1970 * 1_000)
+        let media = router?.observePlayback()?.text ?? "—"
+        note("audioStage=\(stage) atMs=\(time) cachedMedia={\(media)} category=\(audioSession.current.text) \(audioSession.routeReport)")
+    }
+
+    func note(_ event: String) {
+        diagnostics.events.append(event)
+        if diagnostics.events.count > 80 { diagnostics.events.removeFirst() }
+    }
+
+    func noteDucking(turn: UUID, _ event: String, fallback: String? = nil) {
+        if diagnostics.sessionID == turn.uuidString {
+            if let fallback { diagnostics.ducking = fallback }
+            note(event)
+        } else if let index = recentDiagnostics.firstIndex(where: { $0.sessionID == turn.uuidString }) {
+            recentDiagnostics[index].events.append(event)
+        }
+    }
+
+    private func refreshSpeechDiagnostics() {
+        let current = speech.diagnostics
+        diagnostics.microphone = current.microphone
+        diagnostics.speechPermission = current.speech
+        diagnostics.locale = current.locale
+        diagnostics.localeAvailable = current.localeAvailable
+        diagnostics.onDeviceAvailable = current.onDeviceAvailable
+        diagnostics.mode = current.mode
+        diagnostics.engineRunning = current.engineRunning
+        diagnostics.recognitionTaskActive = current.recognitionTaskActive
+        diagnostics.tapInstalled = current.tapInstalled
+        diagnostics.endedAudio = current.endedAudio
+    }
+}

@@ -1,0 +1,347 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+
+const swift = readFileSync(new URL('../App/ContentView.swift', import.meta.url), 'utf8');
+const bridge = swift.match(/private static let mediaProbe = #"""\r?\n([\s\S]*?)"""#/)[1];
+
+function player(pathname = '/iframe/album/123', playButtons = [], rowButtons = []) {
+    let clock = 10000;
+    let nextTimer = 0;
+    const timers = new Map();
+    const listeners = new Map();
+    class MediaElement {
+        listeners = new Map();
+        addEventListener(name, callback) { this.listeners.set(name, callback); }
+        play() { return Promise.resolve(); }
+        emit(name) { this.listeners.get(name)?.({ target: this, isTrusted: true }); }
+    }
+    const media = {
+        metadata: { title: 'Track A', artist: 'Test Artist', album: ' Test Album ' },
+        playbackState: 'playing',
+        setActionHandler() {},
+        setPositionState() {},
+    };
+    const window = {};
+    runInNewContext(bridge, {
+        navigator: { mediaSession: media },
+        document: {
+            addEventListener: (name, callback) => listeners.set(name, callback),
+            querySelector: () => null,
+            querySelectorAll: selector => selector === 'button[class*="_iframe-play_"]' ? playButtons
+                : selector === 'button[class*="_iframe-play-track_"]' ? rowButtons : [],
+        },
+        Date: { now: () => clock },
+        setTimeout: (callback, ms) => {
+            timers.set(++nextTimer, { callback, at: clock + ms });
+            return nextTimer;
+        },
+        clearTimeout: id => timers.delete(id),
+        HTMLMediaElement: MediaElement,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+        location: { origin: 'https://music.yandex.ru', pathname },
+        window,
+    });
+    return {
+        media, run: window.__plusOneMediaProbe?.run, MediaElement,
+        elapse: ms => {
+            const end = clock + ms;
+            while (timers.size) {
+                const [id, timer] = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+                if (timer.at > end) break;
+                clock = timer.at;
+                timers.delete(id);
+                timer.callback();
+            }
+            clock = end;
+        },
+        send: (name, target, isTrusted = true) => listeners.get(name)({ target, isTrusted }),
+    };
+}
+
+for (const [base, percent, target] of [[1, 20, 0.2], [0.8, 20, 0.16], [1, 15, 0.15],
+                                      [1, 10, 0.1], [1, 40, 0.4], [0.8, 40, 0.32], [0.5, 40, 0.2]]) {
+    test(`ducking preserves baseline ${base} across repeated capture and restores it`, () => {
+        const { run, MediaElement, send, elapse } = player();
+        const element = Object.assign(new MediaElement(), { volume: base, paused: false, currentTime: 42 });
+        send('playing', element);
+        assert.equal(run('duck-begin', [1, percent]).status, 'fading-down');
+        elapse(325);
+        assert.ok(Math.abs(element.volume - target) < 1e-6);
+        run('duck-begin', [1, 35]);
+        elapse(1000);
+        assert.ok(Math.abs(element.volume - target) < 1e-6);
+        assert.equal(element.paused, false);
+        assert.equal(element.currentTime, 42);
+        assert.equal(run('duck-end', 1).status, 'fading-up');
+        elapse(525);
+        assert.ok(Math.abs(element.volume - base) < 1e-6);
+        assert.equal(run('duck-report', 1).status, 'restored');
+    });
+}
+
+test('a new turn owns the fade and a new playing element gets its own baseline', async () => {
+    const { run, MediaElement, elapse } = player();
+    const original = Object.assign(new MediaElement(), { volume: 0.5, paused: false });
+    const replacement = Object.assign(new MediaElement(), { volume: 1, paused: false });
+    await original.play();
+    original.emit('playing');
+    run('duck-begin', [1, 40]);
+    elapse(350);
+    run('duck-end', 1);
+    elapse(150);
+    run('duck-begin', [2, 40]);
+    assert.equal(run('duck-end', 1).status, 'stale');
+    elapse(350);
+    assert.equal(original.volume, 0.2);
+    await replacement.play();
+    replacement.emit('playing');
+    assert.equal(original.volume, 0.5);
+    assert.equal(replacement.volume, 0.4);
+    assert.equal(run('duck-report', 2).transfer, true);
+    replacement.paused = true;
+    run('duck-clear', 2);
+    assert.equal(replacement.volume, 1);
+    assert.equal(replacement.paused, true);
+});
+
+test('a source change becomes the baseline and survives cancellation', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const element = Object.assign(new MediaElement(), { volume: 1, paused: false });
+    send('playing', element);
+    run('duck-begin', [1, 40]);
+    elapse(400);
+    element.volume = 0.5;
+    elapse(450);
+    assert.equal(element.volume, 0.2);
+    assert.equal(run('duck-report', 1).sourceChanged, true);
+    run('duck-clear', 1);
+    assert.equal(element.volume, 0.5);
+    assert.equal(element.paused, false);
+});
+
+test('an unsupported setter or a missing media element reports a safe fallback', () => {
+    const { run, MediaElement, send, elapse } = player();
+    assert.equal(run('duck-begin', [1, 40]).status, 'no-element');
+    run('duck-clear', 1);
+    const element = Object.assign(new MediaElement(), { paused: false });
+    Object.defineProperty(element, 'volume', { get: () => 1, set: () => {} });
+    send('playing', element);
+    assert.equal(run('duck-begin', [2, 40]).status, 'unsupported');
+    elapse(600);
+    assert.equal(element.volume, 1);
+    assert.equal(element.paused, false);
+});
+
+test('audio recovery requests Play only on the same paused element, not a running or ended track', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const element = Object.assign(new MediaElement(), { volume: 1, paused: false, ended: false, currentTime: 18 });
+    let starts = 0;
+    element.play = () => { starts++; return Promise.resolve(); };
+    send('playing', element);
+    const active = run('voice-sample');
+    assert.equal(run('voice-resume', [active.media, active.document, null]).requested, false);
+    element.paused = true;
+    elapse(350);
+    send('pause', element);
+    const paused = run('voice-sample');
+    assert.equal(paused.pausedAt, active.at + 350);
+    assert.equal(run('voice-resume', [active.media + 1, active.document, paused.pausedAt]).requested, false);
+    assert.equal(run('voice-resume', [active.media, 'another-document', paused.pausedAt]).requested, false);
+    assert.equal(run('voice-resume', [active.media, active.document, paused.pausedAt - 1]).requested, false);
+    assert.equal(run('voice-resume', [active.media, active.document, paused.pausedAt]).requested, true);
+    assert.equal(starts, 1);
+    assert.equal(element.currentTime, 18);
+    element.ended = true;
+    assert.equal(run('voice-resume', [active.media, active.document, paused.pausedAt]).requested, false);
+    assert.equal(starts, 1);
+});
+
+test('an invalid percentage never acquires the ducking lease', () => {
+    const { run } = player();
+    for (const percent of [0, 14, 42, 100]) assert.equal(run('duck-begin', [1, percent]).status, 'invalid-factor');
+    assert.equal(run('duck-begin', [1, 20]).status, 'no-element');
+});
+
+test('completion requires a trusted natural end for the same media and track', () => {
+    const { media, run, MediaElement, elapse, send } = player();
+    const element = Object.assign(new MediaElement(), { duration: 120, currentTime: 120, ended: true });
+    media.setPositionState({ duration: 120, position: 119 });
+    send('playing', element);
+    elapse(6000);
+    send('ended', element, false);
+    assert.equal(run('inspect').naturalEnd, null);
+    send('seeking', element);
+    send('ended', element);
+    assert.equal(run('inspect').naturalEnd, null);
+
+    send('playing', element);
+    elapse(6000);
+    send('ended', element);
+    assert.equal(run('inspect').naturalEnd.serial, 1);
+    assert.equal(run('inspect').naturalEnd.title, 'Track A');
+    send('ended', element);
+    assert.equal(run('inspect').naturalEnd.serial, 1);
+
+    send('playing', element);
+    elapse(6000);
+    const replacement = Object.assign(new MediaElement(), { duration: 120, currentTime: 120, ended: true });
+    send('playing', replacement);
+    send('ended', element);
+    assert.equal(run('inspect').naturalEnd.serial, 1);
+    elapse(6000);
+    media.metadata.title = 'Track B';
+    send('ended', replacement);
+    assert.equal(run('inspect').naturalEnd.serial, 1);
+});
+
+test('the canonical single-track widget starts through its public play button', () => {
+    let clicks = 0;
+    const button = {
+        getBoundingClientRect: () => ({ width: 30, height: 30 }),
+        getAttribute: () => null,
+        click: () => { clicks++; },
+    };
+    const { media, run } = player('/iframe/album/9/track/15', [button]);
+    media.playbackState = 'none';
+    assert.equal(run('start').route, 'album-button');
+    assert.equal(clicks, 1);
+});
+
+test('automatic start prefers the exact track row and does not toggle it twice', () => {
+    const activations = [];
+    const button = name => ({
+        getBoundingClientRect: () => ({ width: 30, height: 30 }),
+        getAttribute: () => null,
+        click: () => activations.push(name),
+    });
+    const { media, run } = player('/iframe/album/9/track/15', [button('header')], [button('row')]);
+    // A Media Session state alone does not prove that the selected widget is playing.
+    media.playbackState = 'playing';
+    assert.equal(run('start-track').route, 'track-button');
+    assert.equal(run('start-track').startStatus, 'already-dispatched');
+    assert.deepEqual(activations, ['row']);
+});
+
+test('a real ended event on detached audio uses the element position, even when Media Session is behind', async () => {
+    const { media, run, MediaElement, elapse } = player();
+    const element = Object.assign(new MediaElement(), { duration: 120, currentTime: 0, ended: false });
+    await element.play();
+    media.setPositionState({ duration: 120, position: 110 });
+    element.emit('playing');
+    elapse(6000);
+    element.currentTime = 120;
+    element.ended = true;
+    element.emit('ended');
+    assert.equal(run('inspect').endStatus, 'accepted');
+    assert.equal(run('inspect').naturalEnd.position, 120);
+});
+
+test('bridge reports Media Session album when present and omits it otherwise', () => {
+    const { media, run } = player();
+    assert.equal(run('inspect').album, 'Test Album');
+    media.metadata.album = '';
+    assert.equal(run('inspect').album, null);
+    delete media.metadata.album;
+    assert.equal(run('inspect').album, null);
+    assert.equal(player('/home').run, undefined);
+});
+
+test('music recovery can distinguish the actual media position and pause from stale Media Session', () => {
+    const { media, run, MediaElement, send } = player();
+    media.setPositionState({ duration: 120, position: 72 });
+    assert.equal(run('inspect').mediaSeconds, null);
+    const element = Object.assign(new MediaElement(), { duration: 120, currentTime: 12, paused: true });
+    send('playing', element);
+    let sample = run('inspect');
+    assert.equal(sample.state, 'playing');
+    assert.equal(sample.mediaPaused, true);
+    assert.equal(sample.mediaSeconds, 12);
+    assert.equal(sample.lastReportedPosition.position, 72);
+    element.paused = false;
+    element.currentTime = 13;
+    sample = run('inspect');
+    assert.equal(sample.mediaPaused, false);
+    assert.equal(sample.mediaSeconds, 13);
+    assert.equal(sample.lastReportedPosition.position, 72);
+});
+
+test('resume-current dispatches once to the matching paused element without using a stale site state', () => {
+    const { media, run, MediaElement, send } = player();
+    const element = Object.assign(new MediaElement(), { currentTime: 8.86, paused: true, readyState: 4 });
+    let plays = 0;
+    element.play = () => {
+        plays += 1;
+        element.paused = false;
+        return Promise.resolve();
+    };
+    send('playing', element);
+    assert.equal(run('inspect').mediaIdentity, 1);
+    run('resume-current');
+    run('resume-current');
+    assert.equal(plays, 1);
+    media.metadata.title = 'Other title';
+    assert.equal(run('inspect').mediaIdentity, null);
+});
+
+test('an album element is reattached to new metadata only after matching live position', () => {
+    const { media, run, MediaElement, send, elapse } = player();
+    const element = Object.assign(new MediaElement(), { duration: 120, currentTime: 3, paused: false });
+    send('playing', element);
+    media.metadata.title = 'Track B';
+    media.setPositionState({ duration: 120, position: 30 });
+    assert.equal(run('inspect').mediaIdentity, null);
+    media.setPositionState({ duration: 120, position: 3 });
+    assert.equal(run('inspect').mediaIdentity, 1);
+    element.currentTime = 120;
+    element.ended = true;
+    media.setPositionState({ duration: 120, position: 120 });
+    elapse(6000);
+    send('ended', element);
+    assert.equal(run('inspect').naturalEnd?.title, 'Track B');
+});
+
+test('seek uses matching track position and a new serial for confirmed seek', () => {
+    const { media, run } = player();
+    media.setPositionState({ duration: 180, position: 15 });
+    let dispatched = 0;
+    media.setActionHandler('seekto', ({ seekTime, fastSeek }) => {
+        assert.equal(fastSeek, false);
+        dispatched++;
+        media.setPositionState({ duration: 180, position: seekTime });
+    });
+    const seek = (id, track, time) => run('seekto', { id, track, artist: 'Test Artist', time });
+    const forward = seek('forward', 'Track A', 90);
+    assert.equal(forward.seekIssued, true);
+    assert.equal(forward.beforeSerial, 1);
+    assert.equal(forward.lastReportedPosition.serial, 2);
+    assert.equal(forward.lastReportedPosition.position, 90);
+    assert.equal(seek('back', 'Track A', 20).lastReportedPosition.position, 20);
+
+    media.setActionHandler('nexttrack', () => { media.metadata.title = 'Track B'; });
+    assert.equal(run('nexttrack').track, 'Track B');
+    assert.equal(seek('stale', 'Track A', 50).seekIssued, undefined);
+    assert.equal(seek('await-sample', 'Track B', 50).seekIssued, undefined);
+    assert.equal(dispatched, 2);
+    media.setPositionState({ duration: 180, position: 0 });
+    assert.equal(seek('next', 'Track B', 190).lastReportedPosition.position, 179.9);
+    assert.equal(dispatched, 3);
+});
+
+test('late async seek failure cannot overwrite a newer seek outcome', async () => {
+    const { media, run } = player();
+    media.setPositionState({ duration: 180, position: 0 });
+    let rejectFirst;
+    media.setActionHandler('seekto', ({ seekTime }) => {
+        if (seekTime === 10) return new Promise((_, reject) => { rejectFirst = reject; });
+        return Promise.resolve();
+    });
+    const seek = (id, time) => run('seekto', { id, track: 'Track A', artist: 'Test Artist', time });
+    assert.equal(seek('first', 10).lastSeekOutcome.status, 'handler-invoked');
+    assert.equal(seek('second', 40).lastSeekOutcome.id, 'second');
+    rejectFirst(new Error('Synthetic failure'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(run('inspect').lastSeekOutcome.id, 'second');
+    assert.equal(run('inspect').lastSeekOutcome.status, 'resolved');
+});

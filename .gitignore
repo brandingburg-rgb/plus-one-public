@@ -1,0 +1,26 @@
+# Local originals and private artifacts
+incoming/*
+!incoming/README.md
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+*.cer
+*.key
+*.pem
+**/xcuserdata/
+*.xcuserstate
+DerivedData/
+.build/
+build/
+artifacts/
+*.xcresult
+*.ipa
+*.log
+private/
+*.cookies
+.DS_Store
+Thumbs.db
+# Model bench results stay local; only the harness is versioned
+bench/results/

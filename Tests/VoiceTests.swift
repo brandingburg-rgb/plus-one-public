@@ -1,0 +1,697 @@
+import AVFoundation
+import XCTest
+@testable import PlusOne
+
+@MainActor
+final class VoiceIntentParserTests: XCTestCase {
+
+    func testEverySupportedRussianCommandParses() {
+        XCTAssertEqual(VoiceIntentParser.parse("Включи музыку"), .playMusic)
+        XCTAssertEqual(VoiceIntentParser.parse("Поставь на паузу"), .pause)
+        XCTAssertEqual(VoiceIntentParser.parse("Стоп"), .pause)
+        XCTAssertEqual(VoiceIntentParser.parse("Продолжай"), .resume)
+        XCTAssertEqual(VoiceIntentParser.parse("Следующая песня"), .next)
+        XCTAssertEqual(VoiceIntentParser.parse("Дальше"), .next)
+        XCTAssertEqual(VoiceIntentParser.parse("Предыдущая песня"), .previous)
+        XCTAssertEqual(VoiceIntentParser.parse("Что сейчас играет?"), .nowPlaying)
+        XCTAssertEqual(VoiceIntentParser.parse("Мне нравится эта песня"), .like)
+        XCTAssertEqual(VoiceIntentParser.parse("Открой караоке"), .openKaraoke)
+        XCTAssertEqual(VoiceIntentParser.parse("Вернись к музыке"), .backToMusic)
+        XCTAssertEqual(VoiceIntentParser.parse("Привет"), .greeting)
+    }
+
+    func testNamedTrackKeepsThePersonsOwnWordsAsQuery() {
+        XCTAssertEqual(VoiceIntentParser.parse("Поставь Баста Сансара"), .playQuery("баста сансара"))
+        XCTAssertEqual(VoiceIntentParser.parse("Поставь Lose Yourself Eminem"),
+                       .playQuery("lose yourself eminem"))
+        // A bare verb with no track falls back to starting the music, not an
+        // empty search.
+        XCTAssertEqual(VoiceIntentParser.parse("Поставь"), .playMusic)
+    }
+
+    func testUnclearPhraseIsUnknownAndNeverInventsATrack() {
+        XCTAssertEqual(VoiceIntentParser.parse("абракадабра шум ветер"), .unknown)
+        XCTAssertEqual(VoiceIntentParser.parse("   "), .unknown)
+        XCTAssertEqual(VoiceIntentParser.parse(""), .unknown)
+    }
+
+    func testNormalizeFoldsCaseDiacriticsAndPunctuation() {
+        XCTAssertEqual(VoiceIntentParser.normalize("  Ёж, Пёс!  "), "еж пес")
+    }
+
+    func testSpokenVariantsAndNegativePreference() {
+        XCTAssertEqual(VoiceIntentParser.parse("Ставь Баста Сансара"), .playQuery("баста сансара"))
+        XCTAssertEqual(VoiceIntentParser.parse("Вруби музыку"), .playMusic)
+        XCTAssertEqual(VoiceIntentParser.parse("Включай музыку"), .playMusic)
+        XCTAssertEqual(VoiceIntentParser.parse("Сними с паузы"), .resume)
+        XCTAssertEqual(VoiceIntentParser.parse("Следующий трек"), .next)
+        XCTAssertEqual(VoiceIntentParser.parse("Мне не нравится эта песня"), .dislike)
+        XCTAssertEqual(VoiceIntentParser.parse("Поставь дизлайк"), .dislike)
+        XCTAssertEqual(VoiceIntentParser.parse("Больше не включай эту песню"), .dislike)
+        XCTAssertEqual(VoiceIntentParser.parse("Не ставь лайк"), .unknown)
+    }
+
+    func testExactCatalogMatchDeduplicatesEditionsAndPrefersOriginalVocal() {
+        let recorded = CatalogTrack(albumID: 12, trackID: 6, title: "Lose Yourself", artist: "Eminem")
+        let edition = CatalogTrack(albumID: 13, trackID: 6, title: "Lose Yourself", artist: "Eminem")
+        let live = CatalogTrack(albumID: 14, trackID: 7, title: "Lose Yourself (Live)", artist: "Eminem")
+        let unrelated = CatalogTrack(albumID: 15, trackID: 8, title: "Eminem", artist: "Lose Yourself Tribute")
+        XCTAssertEqual(VoiceIntentParser.catalogMatch(query: "Эминем Lose Yourself", in: [live, recorded, edition, unrelated]),
+                       .resolved(recorded))
+        let distinct = CatalogTrack(albumID: 31, trackID: 70, title: "Lose Yourself", artist: "Eminem")
+        XCTAssertEqual(VoiceIntentParser.catalogMatch(query: "Lose Yourself Eminem", in: [recorded, distinct]),
+                       .choices([recorded, distinct]))
+    }
+
+    func testSansaraRecognizesExactCoCreditAndClarifiesByOrdinal() {
+        let original = CatalogTrack(albumID: 9, trackID: 10, title: "Сансара", artist: "Баста, Гость")
+        let other = CatalogTrack(albumID: 9, trackID: 11, title: "Баста", artist: "Сторонний исполнитель")
+        let remix = CatalogTrack(albumID: 10, trackID: 12, title: "Сансара (Remix)", artist: "Баста")
+        XCTAssertEqual(VoiceIntentParser.catalogMatch(query: "Баста Сансара", in: [remix, other, original]),
+                       .resolved(original))
+        XCTAssertEqual(VoiceIntentParser.clarification("вторую", choices: [original, remix]), remix)
+        XCTAssertNil(VoiceIntentParser.clarification("Следующий трек", choices: [original, remix]))
+    }
+
+    func testBluetoothCaptureRequiresBuiltInInputAndPreservesOutput() {
+        XCTAssertTrue(SystemVoiceAudioSession.supportsCapture(inputs: [.builtInMic],
+                      outputs: [.bluetoothA2DP], expectsBluetooth: true))
+        XCTAssertFalse(SystemVoiceAudioSession.supportsCapture(inputs: [.bluetoothHFP],
+                       outputs: [.bluetoothA2DP], expectsBluetooth: true))
+        XCTAssertFalse(SystemVoiceAudioSession.supportsCapture(inputs: [.builtInMic],
+                       outputs: [.builtInSpeaker], expectsBluetooth: true))
+        XCTAssertFalse(SystemVoiceAudioSession.supportsCapture(inputs: [],
+                       outputs: [.builtInSpeaker], expectsBluetooth: false))
+    }
+
+    func testVoicePauseOwnershipSurvivesInternalRevisionButNotManualIntent() {
+        let song = SongKey(title: "Fixture", artist: "Artist", durationSeconds: 120)
+        let original = VoicePlaybackEvidence(song: song, generation: 42, revision: 82, playing: true)
+        let owned = VoiceMusicPause(before: original, transport: 5)
+        var after = original
+        after.revision = 84
+        after.playing = false
+        XCTAssertTrue(owned.matches(after, transport: 5))
+        XCTAssertFalse(owned.matches(after, transport: 6))
+        after.generation = 43
+        XCTAssertFalse(owned.matches(after, transport: 5))
+    }
+
+    func testUnambiguousMatchPicksOnlyASingleBestMatch() {
+        let lose = CatalogTrack(albumID: 4846, trackID: 18860, title: "Lose Yourself", artist: "Eminem")
+        let cool = CatalogTrack(albumID: 6017186, trackID: 44856623, title: "Cool Out", artist: "Imagine Dragons")
+
+        XCTAssertEqual(
+            VoiceIntentParser.unambiguousMatch(query: "lose yourself eminem", in: [lose, cool]),
+            lose)
+        // A single distinctive artist token is enough when only one row matches.
+        XCTAssertEqual(
+            VoiceIntentParser.unambiguousMatch(query: "eminem", in: [lose, cool]),
+            lose)
+    }
+
+    func testUnambiguousMatchRefusesTiesAndEmptyResults() {
+        let a = CatalogTrack(albumID: 9, trackID: 1, title: "Song One", artist: "Artist")
+        let b = CatalogTrack(albumID: 9, trackID: 2, title: "Song Two", artist: "Artist")
+        // Same shared-word score for two different songs: ask, never guess.
+        XCTAssertNil(VoiceIntentParser.unambiguousMatch(query: "song", in: [a, b]))
+        XCTAssertNil(VoiceIntentParser.unambiguousMatch(query: "lose yourself", in: []))
+        XCTAssertNil(VoiceIntentParser.unambiguousMatch(query: "", in: [a]))
+        XCTAssertNil(VoiceIntentParser.unambiguousMatch(query: "unknown words", in: [a, b]))
+    }
+
+    func testRecognitionModePrefersOnDeviceAndRequiresConsentForNetwork() {
+        XCTAssertEqual(SpeechRecognitionService.recognitionMode(supportsOnDevice: true, allowsNetwork: false), "on-device")
+        XCTAssertEqual(SpeechRecognitionService.recognitionMode(supportsOnDevice: true, allowsNetwork: true), "on-device")
+        // On-device missing without consent: +ONE must refuse to upload.
+        XCTAssertNil(SpeechRecognitionService.recognitionMode(supportsOnDevice: false, allowsNetwork: false))
+        XCTAssertEqual(SpeechRecognitionService.recognitionMode(supportsOnDevice: false, allowsNetwork: true), "network")
+    }
+}
+
+@MainActor
+final class VoiceCoordinatorTests: XCTestCase {
+
+    /// A routing double that records typed commands and ducking, and lets the
+    /// test choose the catalog resolution. It performs nothing real.
+    @MainActor
+    final class Router: VoiceCommandRouting {
+        var commands: [MusicCommand] = []
+        var resolution: VoiceCatalogResolution = .notFound
+        var statusResult: MusicCommandResult = .status(track: nil, playing: false, queue: [])
+        var duckLabel = "paused"
+        var duckEnds: [Bool] = []
+        var duckTurns: [UUID] = []
+        var duckFinishes: [(UUID, String)] = []
+        var observedPlayback: VoicePlaybackEvidence?
+        var continuities: [VoicePlaybackEvidence?] = []
+        var commandEffect: ((MusicCommand) -> Void)?
+        var result: MusicCommandResult = .accepted
+        var confirmation: VoiceCommandOutcome = .confirmed
+
+        func perform(_ command: MusicCommand) -> MusicCommandResult {
+            commands.append(command)
+            commandEffect?(command)
+            if case .status = command { return statusResult }
+            return result
+        }
+
+        func resolveCatalog(_ query: String, completion: @escaping (VoiceCatalogResolution) -> Void) {
+            completion(resolution)
+        }
+
+        func beginVoiceDucking() -> String { duckLabel }
+        func endVoiceDucking(allowResume: Bool) { duckEnds.append(allowResume) }
+        func beginVoiceDucking(turn: UUID) async -> String {
+            duckTurns.append(turn)
+            return duckLabel
+        }
+        func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String) {
+            duckFinishes.append((turn, reason))
+            endVoiceDucking(allowResume: allowResume)
+        }
+        func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String, continuity: VoicePlaybackEvidence?) {
+            continuities.append(continuity)
+            endVoiceDucking(turn: turn, allowResume: allowResume, reason: reason)
+        }
+        func observePlayback() -> VoicePlaybackEvidence? { observedPlayback }
+        func outcome(for command: MusicCommand, before: VoicePlaybackEvidence?) -> VoiceCommandOutcome { confirmation }
+        private(set) var abandoned: [MusicCommand] = []
+        func abandon(_ command: MusicCommand, before: VoicePlaybackEvidence?) { abandoned.append(command) }
+    }
+
+    private struct System {
+        let coordinator: VoiceSessionCoordinator
+        let speech: MockSpeechRecognitionService
+        let synthesis: MockSpeechSynthesisService
+        let session: MockVoiceAudioSession
+        let router: Router
+    }
+
+    private func makeSystem(phrases: [String], endpoint: VoiceEndpoint = VoiceEndpoint()) -> System {
+        let speech = MockSpeechRecognitionService(phrases: phrases)
+        speech.manualFinal = true
+        let synthesis = MockSpeechSynthesisService()
+        synthesis.autoFinish = false
+        let session = MockVoiceAudioSession()
+        let router = Router()
+        let coordinator = VoiceSessionCoordinator(speech: speech, synthesis: synthesis, audioSession: session, endpoint: endpoint)
+        coordinator.attach(router: router)
+        return System(coordinator: coordinator, speech: speech, synthesis: synthesis,
+                      session: session, router: router)
+    }
+
+    private func waitUntil(_ condition: @escaping () -> Bool, timeout: Int = 200) async {
+        var ticks = 0
+        while !condition() && ticks < timeout {
+            ticks += 1
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func count(_ commands: [MusicCommand], _ match: (MusicCommand) -> Bool) -> Int {
+        commands.filter(match).count
+    }
+
+    func testPauseCommandRunsExactlyOnceAndRestoresTheSession() async {
+        let system = makeSystem(phrases: ["поставь на паузу"])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+        XCTAssertTrue(system.coordinator.isRecognizing)
+        XCTAssertEqual(system.session.activated, 1)
+
+        // The interim text is shown but never acted on.
+        XCTAssertTrue(system.router.commands.isEmpty)
+        XCTAssertEqual(system.coordinator.recognizedText, "поставь на паузу")
+
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(count(system.router.commands) { if case .pause = $0 { return true }; return false }, 1)
+
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.state == .idle }
+        XCTAssertEqual(system.session.restored, 1)
+        XCTAssertEqual(system.session.current.category, "playback")
+        XCTAssertEqual(system.router.duckEnds, [false], "an explicit pause must not be undone by the voice turn")
+    }
+
+    func testStaleFinalResultAfterCancelIsIgnored() async {
+        let system = makeSystem(phrases: ["следующая песня"])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+        system.coordinator.cancel()
+        XCTAssertEqual(system.speech.cancelCount, 1)
+        XCTAssertEqual(system.session.restored, 1)
+
+        // The microphone was already closed; a late final result must be
+        // ignored, not executed.
+        system.speech.forceFinal("следующая песня")
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(system.router.commands.contains { if case .next = $0 { return true }; return false })
+    }
+
+    func testPermissionDenialIsReportedHonestlyAndRunsNothing() async {
+        let system = makeSystem(phrases: ["включи музыку"])
+        system.speech.prepareError = .microphoneDenied
+
+        system.coordinator.start()
+        await waitUntil { system.coordinator.answer == VoiceLines.permissionDenied }
+        XCTAssertEqual(system.coordinator.diagnostics.lastError, "microphoneDenied")
+        XCTAssertTrue(system.router.commands.isEmpty)
+    }
+
+    func testOnDeviceUnavailableRequiresExplicitConsent() async {
+        // Without consent the real service refuses; the coordinator surfaces an
+        // honest on-device error and never commands the music.
+        let system = makeSystem(phrases: ["включи музыку"])
+        system.speech.prepareError = .onDeviceUnavailable
+        system.coordinator.start()
+        await waitUntil { system.coordinator.diagnostics.lastError == "onDeviceUnavailable" }
+        XCTAssertEqual(system.coordinator.answer, VoiceLines.networkConsent)
+        XCTAssertTrue(system.router.commands.isEmpty)
+    }
+
+    func testNeutralCommandResumesMusicThatWasPlaying() async {
+        let system = makeSystem(phrases: ["что сейчас играет"])
+        system.router.statusResult = .status(
+            track: SongKey(title: "Song", artist: "Artist", durationSeconds: 120),
+            playing: true, queue: [])
+
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertTrue(system.coordinator.answer.contains("Сейчас играет"))
+
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.state == .idle }
+        // The view's duck guard resumes only when music was playing before and
+        // no explicit stop was requested.
+        XCTAssertEqual(system.router.duckEnds, [true])
+    }
+
+    func testNamedTrackIsResolvedAndPlayedThroughTypedCommands() async {
+        let system = makeSystem(phrases: ["поставь lose yourself eminem"])
+        system.router.resolution = .resolved(
+            CatalogTrack(albumID: 4846, trackID: 18860, title: "Lose Yourself", artist: "Eminem"))
+
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+        system.speech.deliverFinal()
+        await waitUntil { self.count(system.router.commands) { if case .playReference = $0 { return true }; return false } == 1 }
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.coordinator.answer, "Ставлю Eminem, Lose Yourself")
+
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.state == .idle }
+    }
+
+    func testAmbiguousTrackAsksForAChoice() async {
+        let system = makeSystem(phrases: ["поставь песня"])
+        system.router.resolution = .ambiguous
+
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.answer == VoiceLines.ambiguous }
+        XCTAssertEqual(system.coordinator.answer, VoiceLines.ambiguous)
+        XCTAssertEqual(count(system.router.commands) { if case .playReference = $0 { return true }; return false }, 0)
+        system.synthesis.finishNow()
+    }
+
+    func testMusicStartsThroughTheExistingFlowCommand() async {
+        let system = makeSystem(phrases: ["включи музыку"])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+        system.speech.deliverFinal()
+        await waitUntil { self.count(system.router.commands) { if case .startFlow = $0 { return true }; return false } == 1 }
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.coordinator.answer, VoiceLines.playingMusic)
+        system.synthesis.finishNow()
+    }
+
+    func testRepressingFinishesCaptureAndCancelRestoresMusic() async {
+        let system = makeSystem(phrases: ["пауза"])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+
+        system.coordinator.toggle()
+        XCTAssertEqual(system.speech.startCount, 1)
+        XCTAssertEqual(system.coordinator.state, .finalizing)
+        XCTAssertFalse(system.speech.diagnostics.engineRunning)
+        system.coordinator.cancel()
+        XCTAssertEqual(system.coordinator.state, .cancelled)
+        XCTAssertEqual(system.session.restored, 1)
+        XCTAssertEqual(system.router.duckEnds, [true])
+        XCTAssertTrue(system.router.commands.isEmpty)
+    }
+
+    func testSilenceClosesTapAndMissingFinalNeverExecutesPartial() async {
+        let system = makeSystem(phrases: ["следующий трек"],
+                                endpoint: VoiceEndpoint(silence: 0.05, finalWait: 0.08, poll: 0.01))
+        system.coordinator.start()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.coordinator.diagnostics.endpoint, "silence")
+        XCTAssertEqual(system.coordinator.diagnostics.lastError, "final-timeout")
+        XCTAssertEqual(system.speech.stopCount, 1)
+        XCTAssertFalse(system.speech.diagnostics.tapInstalled)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.synthesis.finishNow()
+        XCTAssertEqual(system.router.duckEnds, [true])
+    }
+
+    func testEndpointHasAbsoluteAndNoSpeechDeadlines() {
+        var endpoint = VoiceEndpoint()
+        XCTAssertEqual(endpoint.reason(now: 5, since: 0, hasText: false), "no-speech")
+        endpoint.lastSound = 13.9
+        XCTAssertEqual(endpoint.reason(now: 14, since: 0, hasText: true), "absolute-limit")
+        XCTAssertNil(endpoint.reason(now: 13.95, since: 0, hasText: true))
+    }
+
+    func testOldAndDuplicateFinalCannotExecuteAfterReopening() async throws {
+        let system = makeSystem(phrases: ["пауза", "пауза"])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        let oldID = try XCTUnwrap(system.speech.sessionID)
+        system.coordinator.cancel()
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.forceFinal("следующий трек", sessionID: oldID)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.speech.deliverFinal()
+        system.speech.forceFinal("следующий трек")
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.router.commands.count, 1)
+    }
+
+    func testIndependentVoiceCheckNeverStartsRecognitionOrMusicCommand() async {
+        let system = makeSystem(phrases: ["следующий трек"])
+        system.coordinator.testVoice()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.synthesis.spoken, [VoiceLines.greeting])
+        XCTAssertEqual(system.speech.startCount, 0)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.synthesis.finishNow()
+        XCTAssertEqual(system.coordinator.diagnostics.synthesis, "finished")
+    }
+
+    func testVoiceReportKeepsPreviousSessionWithoutPrivateTranscript() async {
+        let phrase = "синтетическая персональная фраза"
+        let system = makeSystem(phrases: [phrase])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        let firstID = system.coordinator.diagnostics.sessionID
+        system.coordinator.cancel()
+        system.coordinator.testVoice()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertTrue(system.coordinator.report.contains(firstID))
+        XCTAssertTrue(system.coordinator.report.contains("synthesis-test"))
+        XCTAssertFalse(system.coordinator.report.contains(phrase))
+        system.synthesis.finishNow()
+    }
+
+    func testUnknownCommandListensAgainOnlyAfterSynthesisAndReleasesOnce() async throws {
+        let system = makeSystem(phrases: ["неизвестная фраза", "пауза"])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        let first = try XCTUnwrap(system.speech.sessionID)
+        let turn = system.coordinator.diagnostics.sessionID
+        system.speech.deliverFinal()
+        XCTAssertEqual(system.coordinator.state, .speaking)
+        XCTAssertFalse(system.speech.isRunning)
+        XCTAssertEqual(system.speech.startCount, 1)
+        XCTAssertTrue(system.router.duckEnds.isEmpty)
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.isCapturing }
+        XCTAssertEqual(system.coordinator.diagnostics.sessionID, turn)
+        XCTAssertNotEqual(system.speech.sessionID, first)
+        system.speech.forceFinal("следующий трек", sessionID: first)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        system.synthesis.finishNow()
+        XCTAssertEqual(system.router.commands.count, 1)
+        XCTAssertEqual(system.router.duckEnds, [false])
+    }
+
+    func testDuckingKeepsOneLeaseAcrossRetryAndReleasesItOnInterruption() async {
+        let system = makeSystem(phrases: ["неизвестная фраза", "что сейчас играет"])
+        system.router.duckLabel = "duckingMode=ducking"
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        XCTAssertTrue(system.synthesis.isSpeaking)
+        XCTAssertFalse(system.speech.isRunning)
+        XCTAssertEqual(system.router.duckTurns.count, 1)
+        XCTAssertTrue(system.router.duckFinishes.isEmpty)
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.isCapturing }
+        XCTAssertEqual(system.speech.startCount, 2)
+        XCTAssertEqual(system.router.duckTurns.count, 1)
+        system.coordinator.handleInterruption(reason: "system-interruption")
+        XCTAssertFalse(system.speech.isRunning)
+        XCTAssertEqual(system.router.duckFinishes.count, 1)
+        XCTAssertEqual(system.router.duckFinishes.first?.0, system.router.duckTurns.first)
+        XCTAssertEqual(system.router.duckFinishes.first?.1, "system-interruption")
+        XCTAssertEqual(system.router.duckEnds, [false])
+    }
+
+    func testDuckingCaptureCancellationAndSynthesisFailureReleaseOwnTurns() async {
+        let system = makeSystem(phrases: ["что сейчас играет"])
+        system.router.duckLabel = "duckingMode=ducking"
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.coordinator.cancel()
+        system.coordinator.testVoice()
+        await waitUntil { system.coordinator.state == .speaking }
+        system.synthesis.onFailure?("test-synthesis-error")
+        XCTAssertEqual(system.router.duckFinishes.map { $0.0 }, system.router.duckTurns)
+        XCTAssertEqual(system.router.duckFinishes.map { $0.1 }, ["cancelled", "test-synthesis-error"])
+        XCTAssertEqual(Set(system.router.duckTurns).count, 2)
+    }
+
+    func testConfirmedResumeSurvivesCancelDuringSpeechWithoutNewDuckingLease() async {
+        let system = makeSystem(phrases: ["продолжай"])
+        system.router.duckLabel = "duckingMode=ducking"
+        let song = SongKey(title: "Fixture", artist: "Artist", durationSeconds: 120)
+        let paused = VoicePlaybackEvidence(song: song, position: 18, generation: 3,
+                                           mediaPaused: true, mediaIdentity: 2, userPaused: true)
+        system.router.observedPlayback = paused
+        system.router.commandEffect = { [weak router = system.router] command in
+            if case .resume = command {
+                router?.observedPlayback?.playing = true
+                router?.observedPlayback?.mediaPaused = false
+                router?.observedPlayback?.userPaused = false
+            }
+        }
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        system.router.observedPlayback?.playing = false
+        system.router.observedPlayback?.mediaPaused = true
+        system.coordinator.cancel()
+        XCTAssertEqual(system.router.duckTurns.count, 1)
+        XCTAssertEqual(system.router.continuities.compactMap { $0 }.first?.mediaIdentity, 2)
+        XCTAssertEqual(system.router.duckFinishes.first?.1, "cancelled")
+    }
+
+    func testAudioContinuityRejectsExplicitPauseInterruptionAndPreviousMedia() {
+        let song = SongKey(title: "Fixture", artist: "Artist", durationSeconds: 120)
+        let original = VoicePlaybackEvidence(song: song, position: 18, generation: 3, playing: true,
+                                             mediaPaused: false, mediaIdentity: 2, transport: 4)
+        var current = original
+        current.playing = false
+        current.mediaPaused = true
+        XCTAssertNotNil(VoicePlaybackEvidence.continuityTarget(initial: original, confirmed: nil, current: current, permitted: true))
+        XCTAssertNil(VoicePlaybackEvidence.continuityTarget(initial: original, confirmed: nil, current: current, permitted: false))
+        current.userPaused = true
+        XCTAssertNil(VoicePlaybackEvidence.continuityTarget(initial: original, confirmed: original, current: current, permitted: true))
+        current.userPaused = false
+        current.generation += 1
+        XCTAssertNil(VoicePlaybackEvidence.continuityTarget(initial: original, confirmed: nil, current: current, permitted: true))
+        current.playing = true
+        XCTAssertEqual(VoicePlaybackEvidence.continuityTarget(initial: original, confirmed: nil, current: current, permitted: true)?.generation, 4)
+    }
+
+    func testPersistentMusicSessionSpansCaptureAnswerCancelAndExplicitStop() async {
+        let system = makeSystem(phrases: ["что сейчас играет", "что сейчас играет"])
+        system.router.duckLabel = "duckingMode=ducking"
+        system.coordinator.prepareMusicAudio()
+        system.coordinator.prepareMusicAudio()
+        XCTAssertEqual(system.session.preparationCount, 1)
+        XCTAssertEqual(system.speech.startCount, 0)
+        XCTAssertFalse(system.speech.diagnostics.recognitionTaskActive)
+
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        XCTAssertTrue(system.speech.diagnostics.recognitionTaskActive)
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertFalse(system.speech.diagnostics.engineRunning)
+        XCTAssertFalse(system.speech.diagnostics.tapInstalled)
+        XCTAssertFalse(system.speech.diagnostics.recognitionTaskActive)
+        system.synthesis.finishNow()
+        XCTAssertTrue(system.coordinator.diagnostics.sessionRetainedAfterTurn)
+        XCTAssertEqual(system.session.current.category, "playAndRecord")
+
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.coordinator.cancel()
+        XCTAssertFalse(system.speech.diagnostics.recognitionTaskActive)
+        XCTAssertEqual(system.session.activated, 0)
+        XCTAssertEqual(system.session.restored, 0)
+        XCTAssertEqual(system.session.preparationCount, 1)
+        system.coordinator.endMusicAudio(reason: "music-stopped")
+        XCTAssertFalse(system.session.ownsMusicSession)
+        XCTAssertEqual(system.session.restored, 1)
+        XCTAssertEqual(system.session.endReasons, ["music-stopped"])
+    }
+
+    func testPersistentSessionRespectsFailedPreparationAndInterruptions() async {
+        let system = makeSystem(phrases: ["что сейчас играет"])
+        system.session.preparationError = .captureRouteMismatch
+        system.coordinator.prepareMusicAudio()
+        XCTAssertFalse(system.session.ownsMusicSession)
+        XCTAssertTrue(system.coordinator.report.contains("prepare-music-error"))
+        system.session.preparationError = nil
+        system.coordinator.prepareMusicAudio()
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.coordinator.handleInterruption(reason: "system-interruption")
+        XCTAssertFalse(system.speech.diagnostics.tapInstalled)
+        XCTAssertEqual(system.session.restored, 0)
+        XCTAssertEqual(system.session.invalidationReasons, ["system-interruption"])
+        system.coordinator.endMusicAudio(reason: "background-idle")
+        XCTAssertEqual(system.session.endReasons, ["background-idle"])
+        system.coordinator.prepareMusicAudio()
+        XCTAssertEqual(system.session.preparationCount, 2)
+        XCTAssertEqual(system.speech.startCount, 1)
+    }
+
+    func testRecoveryDistinguishesTemporaryAndFinalOwnershipFailures() {
+        let song = SongKey(title: "Fixture", artist: "Artist", durationSeconds: 120)
+        let target = VoicePlaybackEvidence(song: song, generation: 3, mediaIdentity: 2, transport: 4)
+        var current = target
+        func check(owns: Bool = true, voice: Bool = false, active: Bool = true, ended: Bool = false,
+                   pending: Bool = false, busy: Bool = false) -> VoiceRecoveryOwnership {
+            VoiceRecoveryOwnership.check(target: target, current: current, ownsRecovery: owns, voiceBusy: voice,
+                appActive: active, ended: ended, queuePending: pending, playerBusy: busy)
+        }
+        XCTAssertEqual(check(), .ready)
+        XCTAssertEqual(check(owns: false), .staleRecovery)
+        XCTAssertEqual(check(voice: true), .newVoiceTurn)
+        XCTAssertEqual(check(active: false), .appInactive)
+        XCTAssertEqual(check(ended: true), .trackEnded)
+        XCTAssertEqual(check(pending: true), .queueNavigationPending)
+        XCTAssertTrue(check(busy: true).maySettle)
+        XCTAssertEqual(check(busy: true), .playerBusy)
+        current.mediaIdentity = nil
+        XCTAssertEqual(check(), .temporaryUncertainty)
+        current.mediaIdentity = 5
+        XCTAssertEqual(check(), .mediaIdentityChanged)
+        current.generation += 1
+        XCTAssertEqual(check(), .sourceChanged)
+        current.transport += 1
+        XCTAssertEqual(check(), .transportChanged)
+        current.userPaused = true
+        XCTAssertEqual(check(), .explicitUserPause)
+    }
+
+    func testAmbiguousTitleSelectsOneRecordInTheSameTurn() async {
+        let system = makeSystem(phrases: ["ставь баста сансара", "вторую"])
+        let a = CatalogTrack(albumID: 9, trackID: 10, title: "Сансара", artist: "Баста")
+        let b = CatalogTrack(albumID: 9, trackID: 11, title: "Сансара (Live)", artist: "Баста")
+        system.router.resolution = .choices([a, b])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        XCTAssertTrue(system.coordinator.answer.contains("Назови номер"))
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.router.commands.compactMap {
+            if case let .playReference(track) = $0 { return track }
+            return nil
+        }, [b.reference].compactMap { $0 })
+        system.synthesis.finishNow()
+        XCTAssertEqual(system.router.duckEnds, [true])
+    }
+
+    func testUnusableCaptureRouteDoesNotOpenMicrophone() async {
+        let system = makeSystem(phrases: ["пауза"])
+        system.session.captureRouteError = .captureRouteMismatch
+        system.coordinator.start()
+        await waitUntil { system.coordinator.answer == VoiceLines.routeUnavailable }
+        XCTAssertEqual(system.speech.startCount, 0)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        XCTAssertEqual(system.router.duckEnds, [true])
+    }
+
+    func testOverallTimeoutClosesCaptureAndReleasesOnce() async {
+        let system = makeSystem(phrases: [""], endpoint: VoiceEndpoint(interactionLimit: 0.3))
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        await waitUntil { system.coordinator.answer == "Время голосового хода истекло." }
+        XCTAssertFalse(system.speech.isRunning)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        XCTAssertEqual(system.router.duckEnds, [true])
+    }
+
+    func testPendingCommandWaitsForConfirmationAndReportsRefusal() async {
+        let system = makeSystem(phrases: ["следующий трек"])
+        system.router.result = .pending
+        system.router.confirmation = .pending
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        XCTAssertEqual(system.coordinator.diagnostics.commandOutcome, "pending")
+        XCTAssertTrue(system.synthesis.spoken.isEmpty)
+        system.router.confirmation = .failed
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.coordinator.diagnostics.commandOutcome, "failed")
+        XCTAssertNotEqual(system.coordinator.answer, VoiceLines.next)
+        XCTAssertEqual(system.router.abandoned.count, 1)
+        system.synthesis.finishNow()
+        XCTAssertEqual(system.router.duckEnds, [true])
+    }
+
+    func testRecordingFailureAndRestoreFailureDoNotResumeMusic() async {
+        let system = makeSystem(phrases: ["пауза"])
+        system.speech.startError = .audioEngine
+        system.session.allowsRestore = false
+        system.coordinator.start()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertFalse(system.speech.diagnostics.engineRunning)
+        system.synthesis.finishNow()
+        XCTAssertEqual(system.coordinator.diagnostics.restoreError, "fixture-restore-failure")
+        XCTAssertEqual(system.router.duckEnds, [false])
+    }
+
+    func testBackgroundAndDisconnectedRouteAbortWithoutResuming() async {
+        for reason in ["background", "bluetooth"] {
+            let system = makeSystem(phrases: ["пауза"])
+            system.coordinator.start()
+            await waitUntil { system.coordinator.isCapturing }
+            if reason == "background" { system.coordinator.handleInterruption(reason: reason) }
+            else { system.coordinator.recordRouteChange("old-device", abort: true) }
+            XCTAssertFalse(system.speech.diagnostics.engineRunning)
+            XCTAssertEqual(system.coordinator.state, .idle)
+            XCTAssertEqual(system.router.duckEnds, [false])
+        }
+    }
+
+    func testPauseIntentYieldsExactlyOneTypedCommand() async {
+        // Voice reuses the typed controller; it never issues raw JavaScript or
+        // a second search engine. A pause intent yields exactly one typed pause.
+        let system = makeSystem(phrases: ["пауза"])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isRecognizing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.router.commands.count, 1)
+        XCTAssertEqual(count(system.router.commands) { if case .pause = $0 { return true }; return false }, 1)
+        system.synthesis.finishNow()
+    }
+}

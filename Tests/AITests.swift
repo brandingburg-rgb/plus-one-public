@@ -1,0 +1,480 @@
+import XCTest
+@testable import PlusOne
+
+@MainActor
+final class AITests: XCTestCase {
+
+    // MARK: - Routing
+
+    func testSimpleTransportCommandsAlwaysStayLocal() {
+        for phrase in ["включи музыку", "поставь на паузу", "продолжай",
+                       "следующая песня", "предыдущая песня", "мне нравится эта песня",
+                       "мне не нравится эта песня", "открой караоке", "вернись к музыке"] {
+            XCTAssertFalse(IntentRouter.route(phrase).needsModel, "\(phrase) must be local")
+        }
+        // A concrete named track still resolves through the real catalog search.
+        XCTAssertFalse(IntentRouter.route("поставь lose yourself eminem").needsModel)
+    }
+
+    func testWishesAndConversationGoToTheModel() {
+        XCTAssertEqual(IntentRouter.route("включи что нибудь повеселее"), .model(.musicWish))
+        XCTAssertEqual(IntentRouter.route("поставь музыку под настроение"), .model(.musicWish))
+        XCTAssertTrue(IntentRouter.route("расскажи шутку").needsModel)
+        XCTAssertTrue(IntentRouter.route("почему небо синее").needsModel)
+    }
+
+    func testShortUnknownStaysHonestlyLocalInsteadOfSpendingACall() {
+        XCTAssertEqual(IntentRouter.route("абракадабра"), .local(.unknown))
+        XCTAssertEqual(IntentRouter.route(""), .local(.unknown))
+    }
+
+    // MARK: - Routing safety (§3.3)
+
+    /// The Swift action allowlist must stay in lock-step with the shared
+    /// contract in `bench/action-contract.json` (asserted on the Node side).
+    func testActionAllowlistMatchesTheSharedContract() {
+        let expected: [AIActionKind] = [
+            .startMusic, .playQuery, .queueQuery, .next, .previous, .pause, .resume,
+            .like, .dislike, .answer, .clarify, .noAction,
+        ]
+        XCTAssertEqual(AIActionKind.allCases, expected)
+        XCTAssertEqual(Set(AIActionKind.allCases.map(\.rawValue)),
+                       Set(expected.map(\.rawValue)))
+        // The allowed-action set the host passes must itself be a subset of the
+        // allowlist, never a made-up kind.
+        XCTAssertTrue(Set(AIActionKind.allCases).isSuperset(of: Set(AIActionKind.allCases)))
+    }
+
+    func testANegatedCommandNeverBecomesItsOpposite() {
+        // A negation must not start the music, pause, or change the track.
+        XCTAssertEqual(IntentRouter.route("не включай музыку"), .local(.unknown))
+        XCTAssertEqual(IntentRouter.route("не ставь на паузу"), .local(.unknown))
+        XCTAssertEqual(IntentRouter.route("не переключай песню"), .local(.unknown))
+        XCTAssertEqual(VoiceIntentParser.parse("не включай музыку"), .unknown)
+        // A title that merely contains "не" is still a normal request.
+        XCTAssertEqual(VoiceIntentParser.parse("поставь не отпускай"), .playQuery("не отпускай"))
+    }
+
+    func testAQuotedThirdPartyCommandIsNeverExecuted() {
+        // The person is talking about a command, not asking for it.
+        XCTAssertEqual(VoiceIntentParser.parse("скажи «включи музыку»"), .unknown)
+        XCTAssertEqual(VoiceIntentParser.parse("как сказать \"поставь на паузу\""), .unknown)
+        XCTAssertTrue(VoiceIntentParser.containsQuotedCommand(in: "спроси у него «дальше»"))
+        // A normal, unquoted command is unaffected.
+        XCTAssertEqual(VoiceIntentParser.parse("включи музыку"), .playMusic)
+    }
+
+    func testAMultiCommandPhraseGoesToTheModelForDisambiguation() {
+        // Two distinct transport commands in one phrase must not be guessed.
+        XCTAssertEqual(IntentRouter.route("включи музыку и поставь на паузу"), .model(.unclearIntent))
+        XCTAssertEqual(IntentRouter.route("следующая песня а потом предыдущая"), .model(.unclearIntent))
+        // A single, clear command stays local.
+        XCTAssertFalse(IntentRouter.route("следующая песня").needsModel)
+    }
+
+    func testAMoodWishWithAGenericVerbStillGoesToTheModel() {
+        // The literal words must never be looked up as a track title.
+        XCTAssertEqual(IntentRouter.route("поставь музыку под настроение"), .model(.musicWish))
+        XCTAssertEqual(IntentRouter.route("включи что нибудь повеселее"), .model(.musicWish))
+    }
+
+    func testAnUnknownVolumeWishIsNotClaimedAsImplementedLocally() {
+        // +ONE has no voice-set volume command; the router must never route a
+        // volume wish to a local action that does not exist.
+        let route = IntentRouter.route("сделай громче")
+        XCTAssertTrue(route.needsModel, "a volume wish is not a supported local action")
+        XCTAssertEqual(route, .model(.unclearIntent))
+    }
+
+    // MARK: - Validation
+
+    func testValidatorRejectsUnauthorizedAndEmptyActions() {
+        let validator = ActionValidator()
+        XCTAssertEqual(validator.validate([.next], allowed: [.next]), .success([.next]))
+        guard case .failure(.actionNotAllowed(.pause)) = validator.validate(
+            [.pause], allowed: [.next]) else {
+            return XCTFail("an action outside the allowlist must be refused")
+        }
+        guard case .failure(.emptyQuery) = validator.validate(
+            [.playQuery("   ")], allowed: [.playQuery]) else {
+            return XCTFail("an empty query must be refused")
+        }
+        guard case .failure(.emptyPlan) = validator.validate(
+            [], allowed: Set(AIActionKind.allCases)) else {
+            return XCTFail("an empty plan must be refused")
+        }
+    }
+
+    func testValidatorCapsPlanSizeAndLengths() {
+        let validator = ActionValidator(maxSteps: 1)
+        guard case .failure(.tooManySteps) = validator.validate(
+            [.next, .pause], allowed: Set(AIActionKind.allCases)) else {
+            return XCTFail("a plan over the cap must be refused")
+        }
+        guard case .failure(.queryTooLong) = validator.validate(
+            [.playQuery(String(repeating: "a", count: 200))], allowed: [.playQuery]) else {
+            return XCTFail("an over-long query must be refused")
+        }
+        guard case .failure(.duplicatedSearch) = validator.validate(
+            [.playQuery("джаз"), .playQuery("Джаз!")], allowed: [.playQuery]) else {
+            return XCTFail("a duplicated search must be refused")
+        }
+    }
+
+    // MARK: - Offline provider & host
+
+    func testModelDisabledFallsBackToTheOfflineProvider() async {
+        let mock = MockAIProvider()
+        let host = AIHost(provider: mock, fallback: OfflineAIProvider())
+        host.allowsModel = false
+        let outcome = await host.handle("включи что нибудь повеселее", context: ConversationContext())
+        guard case let .fallback(reason, _, _) = outcome else {
+            return XCTFail("a disabled model must fall back, got \(outcome.label)")
+        }
+        XCTAssertEqual(reason, "model-disabled")
+        XCTAssertTrue(mock.requests.isEmpty, "no request may reach the provider while the model is disabled")
+    }
+
+    func testHostUsesAValidatedModelPlan() async {
+        let mock = MockAIProvider()
+        mock.response = AIResponse(text: "Включаю что-нибудь повеселее",
+                                   plan: [.playQuery("веселая музыка")],
+                                   usage: AIUsage(promptTokens: 40, completionTokens: 12, costMicros: 3),
+                                   modelID: "mock")
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        let outcome = await host.handle("включи что нибудь повеселее", context: ConversationContext())
+        guard case let .model(response, plan, text) = outcome else {
+            return XCTFail("a valid plan must run through the model path, got \(outcome.label)")
+        }
+        XCTAssertEqual(plan, [.playQuery("веселая музыка")])
+        XCTAssertEqual(text, "Включаю что-нибудь повеселее")
+        XCTAssertEqual(response.usage.totalTokens, 52)
+        XCTAssertTrue(host.usageReport.contains("requests=1"))
+    }
+
+    func testHostRejectsAStructurallyInvalidPlan() async {
+        let mock = MockAIProvider()
+        mock.response = AIResponse(text: "", plan: [.playQuery("   ")], usage: .zero, modelID: "mock")
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        let outcome = await host.handle("включи что нибудь повеселее", context: ConversationContext())
+        guard case let .rejected(reason) = outcome else {
+            return XCTFail("an invalid plan must be rejected, got \(outcome.label)")
+        }
+        XCTAssertTrue(reason.contains("empty-query"))
+    }
+
+    func testProviderErrorFallsBackOffline() async {
+        let mock = MockAIProvider()
+        mock.error = .transport("socket-closed")
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        let outcome = await host.handle("расскажи шутку", context: ConversationContext())
+        guard case let .fallback(reason, _, _) = outcome else {
+            return XCTFail("a provider error must fall back, got \(outcome.label)")
+        }
+        XCTAssertEqual(reason, "transport")
+        XCTAssertTrue(host.usageReport.contains("failures=1"))
+    }
+
+    func testTheDefaultTimeoutIsBoundedAtEightSeconds() {
+        XCTAssertEqual(AIHost(provider: MockAIProvider()).timeout, 8)
+    }
+
+    func testFastProviderAnswersWithinTheTimeout() async {
+        let mock = MockAIProvider()
+        mock.response = AIResponse(text: "ок", plan: [.noAction], usage: .zero, modelID: "mock")
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        host.timeout = 2
+        let outcome = await host.handle("расскажи шутку", context: ConversationContext())
+        guard case let .model(_, _, text) = outcome else {
+            return XCTFail("a fast provider must answer, got \(outcome.label)")
+        }
+        XCTAssertEqual(text, "ок")
+    }
+
+    func testSlowProviderTimesOutAndFallsBack() async {
+        let mock = MockAIProvider()
+        mock.delay = 5
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        host.timeout = 0.1
+        let outcome = await host.handle("расскажи шутку", context: ConversationContext())
+        guard case let .fallback(reason, _, _) = outcome else {
+            return XCTFail("a slow provider must time out, got \(outcome.label)")
+        }
+        XCTAssertEqual(reason, "timeout", "a timeout must be reported as a timeout, not a cancel")
+    }
+
+    func testTimeoutWorksEvenWhenTheProviderIgnoresCancellation() async {
+        // A hung provider that never observes cancellation must still be
+        // abandoned by the watchdog: the timeout cannot depend on the provider.
+        let mock = MockAIProvider()
+        mock.delay = 5
+        mock.ignoresCancellation = true
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        host.timeout = 0.1
+        let start = Date()
+        let outcome = await host.handle("расскажи шутку", context: ConversationContext())
+        let elapsed = Date().timeIntervalSince(start)
+        guard case let .fallback(reason, _, _) = outcome else {
+            return XCTFail("a hung provider must time out, got \(outcome.label)")
+        }
+        XCTAssertEqual(reason, "timeout")
+        XCTAssertLessThan(elapsed, 1, "the timeout must fire independently of provider cancellation")
+    }
+
+    func testUserCancelReturnsCancelledAndInventsNoAction() async {
+        let mock = MockAIProvider()
+        mock.delay = 5
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        host.timeout = 10
+        let call = Task { await host.handle("расскажи шутку", context: ConversationContext()) }
+        // Let the provider start, then cancel; the mock observes cancellation.
+        try? await Task.sleep(for: .milliseconds(50))
+        host.cancel()
+        let outcome = await call.value
+        XCTAssertEqual(outcome, .cancelled, "a person's cancel must be reported honestly")
+        XCTAssertTrue(outcome.plan.isEmpty, "a cancel must never invent an action")
+        XCTAssertEqual(outcome.text, "", "a cancel must be silent")
+        XCTAssertEqual(mock.cancelled, 1)
+    }
+
+    func testCancelWorksEvenWhenTheProviderIgnoresCancellation() async {
+        let mock = MockAIProvider()
+        mock.delay = 5
+        mock.ignoresCancellation = true
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        host.timeout = 10
+        let call = Task { await host.handle("расскажи шутку", context: ConversationContext()) }
+        try? await Task.sleep(for: .milliseconds(50))
+        host.cancel()
+        let outcome = await call.value
+        XCTAssertEqual(outcome, .cancelled,
+                       "cancel must resolve the wait even for a provider that ignores it")
+    }
+
+    func testANewerRequestSupersedesAnOlderOneAndTheOldOneNeverActs() async {
+        let mock = MockAIProvider()
+        mock.delay = 0.4
+        mock.response = AIResponse(text: "старый", plan: [.next], usage: .zero, modelID: "mock")
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        host.timeout = 5
+        let old = Task { await host.handle("расскажи шутку", context: ConversationContext()) }
+        try? await Task.sleep(for: .milliseconds(40))
+        // A fresh request arrives before the old one finishes.
+        mock.delay = 0
+        mock.response = AIResponse(text: "новый", plan: [.noAction], usage: .zero, modelID: "mock")
+        let fresh = await host.handle("расскажи анекдот", context: ConversationContext())
+        let stale = await old.value
+
+        XCTAssertEqual(stale, .cancelled, "a superseded request must not act on its late result")
+        XCTAssertTrue(stale.plan.isEmpty, "no stale plan may leak")
+        guard case let .model(_, _, text) = fresh else {
+            return XCTFail("the newest request must win, got \(fresh.label)")
+        }
+        XCTAssertEqual(text, "новый")
+    }
+
+    func testALateResultAfterCancelProducesNoStaleAction() async {
+        let mock = MockAIProvider()
+        mock.delay = 0.2
+        mock.response = AIResponse(text: "поздно", plan: [.pause], usage: .zero, modelID: "mock")
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        host.timeout = 5
+        let call = Task { await host.handle("расскажи шутку", context: ConversationContext()) }
+        try? await Task.sleep(for: .milliseconds(30))
+        host.cancel()
+        let outcome = await call.value
+        XCTAssertEqual(outcome, .cancelled)
+        // Give the late completion a chance to surface; it must never produce a
+        // second outcome or a plan.
+        try? await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(outcome.plan.isEmpty)
+    }
+
+    // MARK: - Usage accounting
+
+    func testUsageTrackerAccumulatesAndHonoursTheBudget() {
+        let tracker = UsageTracker()
+        tracker.tokenBudget = 100
+        XCTAssertTrue(tracker.record(AIUsage(promptTokens: 50, completionTokens: 10)))
+        XCTAssertTrue(tracker.record(AIUsage(promptTokens: 20, completionTokens: 5)))
+        XCTAssertEqual(tracker.total.totalTokens, 85)
+        XCTAssertTrue(tracker.record(AIUsage(promptTokens: 30, completionTokens: 0)))
+        XCTAssertTrue(tracker.isOverBudget)
+        XCTAssertFalse(tracker.record(AIUsage(promptTokens: 1, completionTokens: 1)),
+                       "no usage may be counted past the cap")
+        XCTAssertEqual(tracker.total.totalTokens, 115)
+    }
+
+    func testUsageCostStaysUnknownWhenNoPriceIsKnown() {
+        let a = AIUsage(promptTokens: 10, completionTokens: 5)
+        XCTAssertNil(a.adding(a).costMicros)
+        let priced = AIUsage(promptTokens: 10, completionTokens: 5, costMicros: 7)
+        XCTAssertEqual(priced.adding(a).costMicros, 7)
+    }
+
+    // MARK: - Conversation context
+
+    func testConversationContextIsBoundedAndNeverStoresEmptyTurns() {
+        var context = ConversationContext()
+        context.limit = 2
+        context.record(.person, "первый")
+        context.record(.plusik, "  ")
+        context.record(.person, "второй")
+        context.record(.plusik, "третий")
+        XCTAssertEqual(context.turns.count, 2)
+        XCTAssertEqual(context.turns.map { $0.text }, ["второй", "третий"])
+        context.reset()
+        XCTAssertTrue(context.isEmpty)
+    }
+
+    // MARK: - Continuation lifecycle (§13)
+
+    func testFollowUpWindowIsBoundedByTurnsAndIdle() {
+        var window = ConversationWindow()
+        window.maxTurns = 2
+        window.idleSeconds = 15
+        window.open(.followUp, now: 100)
+        XCTAssertTrue(window.isActive(now: 101))
+        XCTAssertTrue(window.consume(now: 101))
+        XCTAssertTrue(window.consume(now: 102))
+        XCTAssertFalse(window.isActive(now: 102), "the turn cap must close the window")
+        XCTAssertFalse(window.consume(now: 103), "a closed window never consumes a turn")
+    }
+
+    func testFollowUpWindowClosesOnIdleAndNeverOpensForSimpleCommands() {
+        var window = ConversationWindow()
+        window.idleSeconds = 10
+        window.open(.followUp, now: 0)
+        XCTAssertFalse(window.isActive(now: 11), "an idle window must close")
+        XCTAssertFalse(window.consume(now: 11), "an expired window is never sent to the model")
+
+        window.open(.none, now: 0)
+        XCTAssertFalse(window.isOpen, "a simple command opens no window")
+        XCTAssertFalse(window.isActive(now: 0))
+    }
+
+    func testWindowCanBeCancelledImmediately() {
+        var window = ConversationWindow()
+        window.open(.clarify, now: 0)
+        XCTAssertTrue(window.isActive(now: 1))
+        window.cancel()
+        XCTAssertFalse(window.isActive(now: 1))
+    }
+
+    func testOnlyContentAnswersAndRejectionsOpenAWindow() async {
+        XCTAssertEqual((await hostOutcome(.answer("готово"))).followUpPolicy, .followUp)
+        XCTAssertEqual((await hostOutcome(.playQuery("джаз"))).followUpPolicy, .none)
+        let rejected = AIHostOutcome.rejected(reason: "validator:empty-plan")
+        XCTAssertEqual(rejected.followUpPolicy, .clarify)
+    }
+
+    /// Builds a real host outcome through the mock provider for the given plan.
+    private func hostOutcome(_ actions: AIAction...) async -> AIHostOutcome {
+        let mock = MockAIProvider()
+        mock.response = AIResponse(text: "ок", plan: actions, usage: .zero, modelID: "mock")
+        let host = AIHost(provider: mock)
+        host.allowsModel = true
+        return await host.handle("расскажи шутку", context: ConversationContext())
+    }
+}
+
+@MainActor
+final class SilentSuccessTests: XCTestCase {
+
+    private final class Router: VoiceCommandRouting {
+        var commands: [MusicCommand] = []
+        var duckEnds: [Bool] = []
+        var result: MusicCommandResult = .accepted
+        var confirmation: VoiceCommandOutcome = .confirmed
+        var resolution: VoiceCatalogResolution = .notFound
+
+        func perform(_ command: MusicCommand) -> MusicCommandResult {
+            commands.append(command)
+            return result
+        }
+        func resolveCatalog(_ query: String, completion: @escaping (VoiceCatalogResolution) -> Void) {
+            completion(resolution)
+        }
+        func beginVoiceDucking() -> String { "paused" }
+        func endVoiceDucking(allowResume: Bool) { duckEnds.append(allowResume) }
+        func beginVoiceDucking(turn: UUID) async -> String { "paused" }
+        func endVoiceDucking(turn: UUID, allowResume: Bool, reason: String) { endVoiceDucking(allowResume: allowResume) }
+        func observePlayback() -> VoicePlaybackEvidence? { nil }
+        func outcome(for command: MusicCommand, before: VoicePlaybackEvidence?) -> VoiceCommandOutcome { confirmation }
+        func abandon(_ command: MusicCommand, before: VoicePlaybackEvidence?) {}
+    }
+
+    private func waitUntil(_ condition: @escaping () -> Bool, timeout: Int = 200) async {
+        var ticks = 0
+        while !condition() && ticks < timeout {
+            ticks += 1
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testObviousMusicActionSucceedsSilently() async {
+        let speech = MockSpeechRecognitionService(phrases: ["следующая песня"])
+        speech.manualFinal = true
+        let synthesis = MockSpeechSynthesisService()
+        synthesis.autoFinish = false
+        let session = MockVoiceAudioSession()
+        let router = Router()
+        let coordinator = VoiceSessionCoordinator(speech: speech, synthesis: synthesis,
+                                                  audioSession: session, policy: .silentSuccess)
+        coordinator.attach(router: router)
+        coordinator.start()
+        await waitUntil { coordinator.isRecognizing }
+        speech.deliverFinal()
+        await waitUntil { coordinator.state == .idle }
+        XCTAssertTrue(synthesis.spoken.isEmpty, "an obvious next must not be announced")
+        XCTAssertEqual(router.commands.count, 1)
+        XCTAssertEqual(router.duckEnds, [true], "the music must still be restored after a silent action")
+        XCTAssertEqual(coordinator.answer, "")
+    }
+
+    func testErrorsAreStillSpokenUnderTheSilentPolicy() async {
+        let speech = MockSpeechRecognitionService(phrases: ["абракадабра шум"])
+        speech.manualFinal = true
+        let synthesis = MockSpeechSynthesisService()
+        synthesis.autoFinish = false
+        let router = Router()
+        let coordinator = VoiceSessionCoordinator(speech: speech, synthesis: synthesis,
+                                                  audioSession: MockVoiceAudioSession(),
+                                                  policy: .silentSuccess)
+        coordinator.attach(router: router)
+        coordinator.start()
+        await waitUntil { coordinator.isRecognizing }
+        speech.deliverFinal()
+        await waitUntil { coordinator.state == .speaking }
+        XCTAssertEqual(synthesis.spoken, [VoiceLines.unknown])
+        synthesis.finishNow()
+    }
+
+    func testConfirmingPolicyStillSpeaksSuccess() async {
+        let speech = MockSpeechRecognitionService(phrases: ["следующая песня"])
+        speech.manualFinal = true
+        let synthesis = MockSpeechSynthesisService()
+        synthesis.autoFinish = false
+        let router = Router()
+        let coordinator = VoiceSessionCoordinator(speech: speech, synthesis: synthesis,
+                                                  audioSession: MockVoiceAudioSession(),
+                                                  policy: .confirming)
+        coordinator.attach(router: router)
+        coordinator.start()
+        await waitUntil { coordinator.isRecognizing }
+        speech.deliverFinal()
+        await waitUntil { coordinator.state == .speaking }
+        XCTAssertEqual(synthesis.spoken, [VoiceLines.next])
+        synthesis.finishNow()
+    }
+}

@@ -1,0 +1,68 @@
+name: iPadOS CI
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'ci/ipad-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plusone-ipad-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  ipad:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Build and test on an available iPad
+        run: bash scripts/test-ipad.sh
+      - name: Build the unsigned release for a physical iPad
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/device
+          xcodebuild -project PlusOne.xcodeproj -scheme PlusOne \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/plusone-device" \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee artifacts/device/xcodebuild.log
+          app="$RUNNER_TEMP/plusone-device/Build/Products/Release-iphoneos/PlusOne.app"
+          test -x "$app/PlusOne"
+          xcrun vtool -show-build "$app/PlusOne" | tee artifacts/device/platform.log
+          grep -Eq '^[[:space:]]*platform[[:space:]]+IOS$' artifacts/device/platform.log
+          # The device build must carry the microphone and speech usage strings
+          # and match the configuration of the application target.
+          plist="$app/Info.plist"
+          xcodebuild -project PlusOne.xcodeproj -target PlusOne -configuration Release \
+            -sdk iphoneos -showBuildSettings > "$RUNNER_TEMP/plusone-release-settings.txt"
+          expected_version="$(awk '$1 == "MARKETING_VERSION" && $2 == "=" {print $3; exit}' "$RUNNER_TEMP/plusone-release-settings.txt")"
+          expected_build="$(awk '$1 == "CURRENT_PROJECT_VERSION" && $2 == "=" {print $3; exit}' "$RUNNER_TEMP/plusone-release-settings.txt")"
+          test -n "$expected_version"
+          test -n "$expected_build"
+          plutil -extract NSMicrophoneUsageDescription raw "$plist"
+          plutil -extract NSSpeechRecognitionUsageDescription raw "$plist"
+          plutil -extract CFBundleShortVersionString raw "$plist" | tee artifacts/device/version.log
+          test "$(cat artifacts/device/version.log)" = "$expected_version"
+          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$expected_build"
+          ditto -c -k --keepParent "$app" artifacts/device/PlusOne-iPadOS-unsigned.zip
+          payload="$RUNNER_TEMP/plusone-ipa/Payload"
+          mkdir -p "$payload"
+          ditto "$app" "$payload/PlusOne.app"
+          ditto -c -k --keepParent "$payload" artifacts/device/PlusOne-iPadOS-unsigned.ipa
+          unzip -t artifacts/device/PlusOne-iPadOS-unsigned.ipa
+      - name: Upload simulator results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plusone-ipad-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 5

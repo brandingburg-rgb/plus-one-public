@@ -1,0 +1,143 @@
+import Foundation
+
+// MARK: - Bounded conversation context
+//
+// A short, in-memory, bounded window of the current exchange. It is never
+// written to disk, never uploaded on its own and never contains lyrics, ids or
+// recordings. The window closes on idle and is discarded with the turn.
+
+enum ConversationRole: String, Equatable {
+    case person
+    case plusik
+}
+
+struct ConversationTurn: Equatable {
+    var role: ConversationRole
+    var text: String
+}
+
+struct ConversationContext: Equatable {
+    /// Oldest first; capped at `limit`.
+    var turns: [ConversationTurn] = []
+    /// A human-readable "artist, title" label for the current track, if any.
+    /// It is display context only and never an id.
+    var currentTrack: String? = nil
+    var limit = 6
+
+    mutating func record(_ role: ConversationRole, _ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        turns.append(ConversationTurn(role: role, text: String(trimmed.prefix(400))))
+        if turns.count > limit { turns.removeFirst(turns.count - limit) }
+    }
+
+    mutating func reset() { turns = [] }
+
+    var isEmpty: Bool { turns.isEmpty }
+
+    /// A compact, bounded projection for a provider prompt. It carries no ids
+    /// and no full lyrics.
+    var summaryText: String {
+        turns.map { "\($0.role.rawValue): \($0.text)" }.joined(separator: "\n")
+    }
+}
+
+// MARK: - Continuation lifecycle (§13, defined only in stage A)
+//
+// After a content answer the host may keep listening briefly so the person does
+// not have to repeat the name. The window is strictly bounded: a fixed number
+// of extra turns and a short idle limit, never a long window after a simple
+// command. This is a pure value type with an injected `now` so it is testable
+// without real timers; stage A defines the lifecycle and does not wire it to a
+// live audio loop yet.
+
+/// Whether an outcome justifies opening a follow-up window. Only content
+/// answers and genuine clarifications do; a simple, unambiguous music action
+/// finishes silently and never opens one.
+enum ConversationWindowPolicy: String, Equatable {
+    case none
+    case followUp
+    case clarify
+}
+
+struct ConversationWindow: Equatable {
+    private(set) var isOpen = false
+    private(set) var turnsRemaining = 0
+    private(set) var deadline: Double = 0
+    /// Maximum extra turns before the window must close.
+    var maxTurns = 3
+    /// Seconds of inactivity after which the window closes.
+    var idleSeconds: Double = 15
+
+    /// Opens a bounded window starting at `now` (seconds). A `none` policy never
+    /// opens anything, so obvious commands leave no lingering microphone hint.
+    mutating func open(_ policy: ConversationWindowPolicy, now: Double) {
+        guard policy != .none else { cancel(); return }
+        isOpen = true
+        turnsRemaining = maxTurns
+        deadline = now + idleSeconds
+    }
+
+    /// True while the window is open, has turns left and has not idled out.
+    func isActive(now: Double) -> Bool {
+        isOpen && turnsRemaining > 0 && now < deadline
+    }
+
+    /// Consumes one turn. Returns false (and closes) when the window is inactive,
+    /// so an empty or expired window is never sent to the model.
+    mutating func consume(now: Double) -> Bool {
+        guard isActive(now: now) else { close(); return false }
+        turnsRemaining -= 1
+        if turnsRemaining == 0 { close() }
+        return true
+    }
+
+    mutating func close() {
+        isOpen = false
+        turnsRemaining = 0
+        deadline = 0
+    }
+
+    /// Immediate cancel: closes a long or idle window at once.
+    mutating func cancel() { close() }
+}
+
+/// Bounded, local usage accounting. It never uploads anything and never stores
+/// the transcript, only token and cost counters.
+@MainActor
+final class UsageTracker {
+    private(set) var total = AIUsage.zero
+    private(set) var requests = 0
+    private(set) var failures = 0
+    private(set) var lastError: String?
+    /// A soft ceiling on total tokens for the current session; 0 means no cap.
+    var tokenBudget = 0
+
+    var isOverBudget: Bool { tokenBudget > 0 && total.totalTokens >= tokenBudget }
+
+    /// Records one exchange. Returns false and ignores the usage when the soft
+    /// budget is already exhausted, so no call is ever counted past the cap.
+    @discardableResult
+    func record(_ usage: AIUsage) -> Bool {
+        guard !isOverBudget else { return false }
+        total = total.adding(usage)
+        requests += 1
+        return true
+    }
+
+    func recordFailure(_ category: String) {
+        failures += 1
+        lastError = category
+    }
+
+    func reset() {
+        total = .zero
+        requests = 0
+        failures = 0
+        lastError = nil
+    }
+
+    var report: String {
+        "requests=\(requests) failures=\(failures) \(total.report) budget=\(tokenBudget) over=\(isOverBudget) lastError=\(lastError ?? "none")"
+    }
+}

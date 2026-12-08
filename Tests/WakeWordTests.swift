@@ -1,0 +1,124 @@
+import XCTest
+@testable import PlusOne
+
+@MainActor
+final class WakeWordTests: XCTestCase {
+
+    func testNameIsRecognizedAtTheStartAndCommandIsPreserved() {
+        XCTAssertTrue(WakeWordGate.startsWithName("Плюсик, включи следующую песню"))
+        XCTAssertTrue(WakeWordGate.startsWithName("плюсик поставь баста сансара"))
+        XCTAssertTrue(WakeWordGate.startsWithName("Плюсик"))
+        XCTAssertFalse(WakeWordGate.startsWithName("включи музыку"))
+        XCTAssertFalse(WakeWordGate.startsWithName("плюсик-друг включи музыку"),
+                       "a longer word must not match the name")
+        XCTAssertEqual(WakeWordGate.command(afterNameIn: "Плюсик, включи следующую песню"),
+                       "включи следующую песню")
+    }
+
+    func testTheNameAloneNeverActs() {
+        XCTAssertEqual(WakeWordGate.command(afterNameIn: "Плюсик"), "")
+        XCTAssertEqual(WakeWordGate.command(afterNameIn: "Плюсик,"), "")
+    }
+
+    func testOwnSpeechAndRecentActivationAreIgnored() {
+        XCTAssertTrue(WakeWordGate.shouldIgnore(segment: "Включаю музыку", ownSpeech: "Включаю музыку",
+                                                recentlyActivated: false))
+        XCTAssertTrue(WakeWordGate.shouldIgnore(segment: "Плюсик включи музыку", ownSpeech: nil,
+                                                recentlyActivated: true))
+        XCTAssertFalse(WakeWordGate.shouldIgnore(segment: "Плюсик включи музыку", ownSpeech: "Слушаю тебя",
+                                                 recentlyActivated: false))
+    }
+
+    func testPartialOwnSpeechFragmentIsAlsoIgnored() {
+        // The recognizer often returns only a piece of +ONE's own line; a strong
+        // word overlap must still count as the assistant hearing itself.
+        XCTAssertTrue(WakeWordGate.overlapsOwnSpeech(segment: "включаю музыку сейчас",
+                                                     ownSpeech: "включаю музыку для тебя"))
+        XCTAssertFalse(WakeWordGate.overlapsOwnSpeech(segment: "следующая песня",
+                                                      ownSpeech: "включаю музыку"))
+    }
+
+    func testEchoGuardSuppressesDuringAndAfterOwnSpeech() {
+        var guardUnit = WakeWordEchoGuard(tailSeconds: 2, activationGrace: 1)
+        guardUnit.beginOwnSpeech("Включаю музыку", now: 10, duration: 3)
+        XCTAssertTrue(guardUnit.isSuppressed(now: 11), "while speaking")
+        XCTAssertTrue(guardUnit.isSuppressed(now: 14), "inside the tail window")
+        XCTAssertFalse(guardUnit.isSuppressed(now: 16), "the window must end")
+    }
+
+    func testEchoGuardBlocksTheTailOfAJustHandledCommand() {
+        var guardUnit = WakeWordEchoGuard(tailSeconds: 2, activationGrace: 1.5)
+        guardUnit.noteActivation(now: 100)
+        XCTAssertTrue(guardUnit.shouldIgnore(segment: "Плюсик включи музыку", now: 100.5),
+                      "a re-trigger during the grace period is ignored")
+        XCTAssertFalse(guardUnit.isSuppressed(now: 102))
+    }
+
+    func testUnavailableApiKeepsManualVoiceOnly() {
+        let availability = WakeWordAvailability(state: .unsupportedOS, reason: "требуется iPadOS 26")
+        XCTAssertFalse(availability.isUsable)
+        XCTAssertTrue(availability.panelText.contains("недоступна"))
+
+        let missing = WakeWordAvailability(state: .assetMissing,
+                                           russianSupported: true, russianInstalled: false,
+                                           reason: "нет ресурса")
+        XCTAssertFalse(missing.isUsable, "a downloadable-but-missing asset is not usable yet")
+        XCTAssertTrue(missing.panelText.contains("недоступна"))
+    }
+
+    func testLifecycleSequenceDetectRecognizeAndNoActionOnNameOnly() {
+        let mock = MockWakeWordService()
+        var seen: [WakeWordActivation] = []
+        mock.onActivation = { seen.append($0) }
+        mock.start()
+        mock.ingest(segment: "Плюсик, включи следующую песню")
+        XCTAssertEqual(seen, [.waiting, .detected, .listening, .recognized("включи следующую песню")])
+
+        seen = []
+        mock.ingest(segment: "Плюсик")
+        XCTAssertEqual(seen, [.detected, .ignored(reason: "name-only")])
+    }
+
+    func testUnusableServiceNeverBeginsTheNameWait() {
+        let mock = MockWakeWordService()
+        mock.availability = WakeWordAvailability(state: .unsupportedOS, reason: "требуется iPadOS 26")
+        mock.start()
+        XCTAssertTrue(mock.activations.isEmpty, "an unusable device must not begin the local name wait")
+    }
+
+    func testPreRollKeepsOnlyTheMostRecentAudioInMemory() {
+        var preRoll = WakeWordPreRoll()
+        preRoll.capacity = 4
+        preRoll.append([1, 2, 3])
+        preRoll.append([4, 5, 6])
+        XCTAssertEqual(preRoll.frames, [3, 4, 5, 6])
+        preRoll.clear()
+        XCTAssertTrue(preRoll.isEmpty)
+    }
+
+    func testAsyncProbeNeverFabricatesSupport() async {
+        // On the CI simulator the Russian asset is generally not installed, so
+        // the probe must report honestly rather than claim readiness.
+        let availability = await WakeWordProbe.check()
+        XCTAssertNotEqual(availability.state, .checking, "a finished probe must leave the checking state")
+        if !availability.apiAvailable {
+            XCTAssertFalse(availability.isUsable)
+            XCTAssertFalse(availability.reason.isEmpty)
+        }
+        // Whatever the device, availability must never be usable without a
+        // genuinely installed Russian locale.
+        if availability.isUsable {
+            XCTAssertTrue(availability.russianSupported && availability.russianInstalled)
+        }
+    }
+
+    func testRefreshAvailabilityReportsAnHonestState() async {
+        let service = SpeechAnalyzerWakeWordService()
+        var reported: [WakeWordAvailabilityState] = []
+        service.onAvailabilityChange = { reported.append($0.state) }
+        await service.refreshAvailability()
+        XCTAssertNotEqual(service.availability.state, .checking,
+                          "a finished refresh must leave the checking state")
+        XCTAssertTrue(reported.contains(.checking), "the panel must see the in-progress state")
+    }
+}

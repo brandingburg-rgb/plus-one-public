@@ -1,0 +1,33 @@
+{
+  "$comment": "Single source of truth for the +ONE voice action contract, shared by the Swift app (App/AIProvider.swift, App/ActionValidator.swift) and the Node bench (bench/lib.mjs). Both sides assert against this file in their tests so the schema can never drift. Values are non-secret and contain no personal data.",
+  "schema": 1,
+  "actionKinds": [
+    "startMusic",
+    "playQuery",
+    "queueQuery",
+    "next",
+    "previous",
+    "pause",
+    "resume",
+    "like",
+    "dislike",
+    "answer",
+    "clarify",
+    "noAction"
+  ],
+  "queryKinds": ["playQuery", "queueQuery"],
+  "textKinds": ["answer", "clarify"],
+  "maxSteps": 3,
+  "maxQueryLength": 120,
+  "cases": [
+    { "phrase": "включи музыку", "expectRoute": "local", "expectKind": "startMusic" },
+    { "phrase": "поставь на паузу", "expectRoute": "local", "expectKind": "pause" },
+    { "phrase": "следующая песня", "expectRoute": "local", "expectKind": "next" },
+    { "phrase": "мне нравится эта песня", "expectRoute": "local", "expectKind": "like" },
+    { "phrase": "не включай музыку", "expectRoute": "local", "expectKind": "noAction" },
+    { "phrase": "поставь lose yourself eminem", "expectRoute": "local", "expectKind": "playQuery" },
+    { "phrase": "включи что нибудь повеселее", "expectRoute": "model", "expectKind": "playQuery" },
+    { "phrase": "поставь музыку под настроение", "expectRoute": "model", "expectKind": "playQuery" },
+    { "phrase": "расскажи шутку", "expectRoute": "model", "expectKind": "answer" }
+  ]
+}

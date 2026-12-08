@@ -1,0 +1,12 @@
+{
+  "id": 1,
+  "trackName": "Test Song",
+  "artistName": "Test Artist",
+  "albumName": "Test Album",
+  "duration": 218,
+  "instrumental": false,
+  "hasWordSync": true,
+  "plainLyrics": "First test line\nSecond test line",
+  "syncedLyrics": "[00:02.00] First test line\n[00:05.00] Second test line\n[00:08.00] ",
+  "lyricsfile": "version: '1.0'\nlines:\n- text: First test line\n  start_ms: 2000\n  end_ms: 4900\n  words:\n  - text: 'First '\n    start_ms: 2000\n  - text: 'test '\n    start_ms: 2500\n  - text: line\n    start_ms: 3000\n- text: Second test line\n  start_ms: 5000\n  end_ms: 8000\n"
+}

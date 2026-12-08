@@ -1,0 +1,517 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+
+/* Begin PBXBuildFile section */
+    A10000000000000000000016 /* content in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000007;
+    };
+    A10000000000000000000017 /* appFile in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000008;
+    };
+    A10000000000000000000018 /* lyrics in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A1000000000000000000000A;
+    };
+    A10000000000000000000019 /* clock in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A1000000000000000000000B;
+    };
+    A1000000000000000000001A /* uiFile in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A1000000000000000000000C;
+    };
+    A10000000000000000000037 /* voiceIntent in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000030;
+    };
+    A10000000000000000000038 /* speechRecognition in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000031;
+    };
+    A10000000000000000000039 /* speechSynthesis in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000032;
+    };
+    A1000000000000000000003A /* audioSession in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000033;
+    };
+    A1000000000000000000003B /* voiceCoordinator in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000034;
+    };
+    A1000000000000000000003C /* mockVoice in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000035;
+    };
+    A1000000000000000000003D /* voiceTests in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000036;
+    };
+    A10000000000000000000045 /* aiProvider in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A1000000000000000000003E;
+    };
+    A10000000000000000000046 /* aiConversation in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A1000000000000000000003F;
+    };
+    A10000000000000000000047 /* actionValidator in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000040;
+    };
+    A10000000000000000000048 /* intentRouter in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000041;
+    };
+    A10000000000000000000049 /* offlineAIProvider in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000042;
+    };
+    A1000000000000000000004A /* aiHost in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000043;
+    };
+    A1000000000000000000004B /* aiTests in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A10000000000000000000044;
+    };
+    A1000000000000000000004C /* wakeWord in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A1000000000000000000004D;
+    };
+    A1000000000000000000004F /* wakeWordTests in Sources */ = {
+      isa = PBXBuildFile;
+      fileRef = A1000000000000000000004E;
+    };
+/* End PBXBuildFile section */
+/* Begin PBXContainerItemProxy section */
+    A10000000000000000000029 /* Container item proxy */ = {
+      isa = PBXContainerItemProxy;
+      containerPortal = A10000000000000000000001;
+      proxyType = 1;
+      remoteGlobalIDString = A10000000000000000000010;
+      remoteInfo = PlusOne;
+    };
+    A1000000000000000000002A /* Container item proxy */ = {
+      isa = PBXContainerItemProxy;
+      containerPortal = A10000000000000000000001;
+      proxyType = 1;
+      remoteGlobalIDString = A10000000000000000000010;
+      remoteInfo = PlusOne;
+    };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+    A10000000000000000000007 /* ContentView.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = ContentView.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000008 /* PlusOneApp.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = PlusOneApp.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000009 /* Info.plist */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = text.plist.xml;
+      path = Info.plist;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000000A /* LyricsTests.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = LyricsTests.swift;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000000B /* PlaybackClockTests.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = PlaybackClockTests.swift;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000000C /* PlusOneUITests.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = PlusOneUITests.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000030 /* VoiceIntentParser.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = VoiceIntentParser.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000031 /* SpeechRecognitionService.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = SpeechRecognitionService.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000032 /* SpeechSynthesisService.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = SpeechSynthesisService.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000033 /* AudioSessionCoordinator.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = AudioSessionCoordinator.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000034 /* VoiceSessionCoordinator.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = VoiceSessionCoordinator.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000035 /* MockVoiceServices.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = MockVoiceServices.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000036 /* VoiceTests.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = VoiceTests.swift;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000003E /* AIProvider.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = AIProvider.swift;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000003F /* AIConversation.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = AIConversation.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000040 /* ActionValidator.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = ActionValidator.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000041 /* IntentRouter.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = IntentRouter.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000042 /* OfflineAIProvider.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = OfflineAIProvider.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000043 /* AIHost.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = AIHost.swift;
+      sourceTree = "<group>";
+    };
+    A10000000000000000000044 /* AITests.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = AITests.swift;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000004D /* WakeWordService.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = WakeWordService.swift;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000004E /* WakeWordTests.swift */ = {
+      isa = PBXFileReference;
+      lastKnownFileType = sourcecode.swift;
+      path = WakeWordTests.swift;
+      sourceTree = "<group>";
+    };
+    A1000000000000000000000D /* PlusOne.app */ = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.application;
+      includeInIndex = 0;
+      path = PlusOne.app;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    A1000000000000000000000E /* PlusOneTests.xctest */ = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.cfbundle;
+      includeInIndex = 0;
+      path = PlusOneTests.xctest;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+    A1000000000000000000000F /* PlusOneUITests.xctest */ = {
+      isa = PBXFileReference;
+      explicitFileType = wrapper.cfbundle;
+      includeInIndex = 0;
+      path = PlusOneUITests.xctest;
+      sourceTree = BUILT_PRODUCTS_DIR;
+    };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+    A10000000000000000000002 /* Main Group */ = {
+      isa = PBXGroup;
+      children = (A10000000000000000000004, A10000000000000000000005, A10000000000000000000006, A10000000000000000000003, );
+      sourceTree = "<group>";
+    };
+    A10000000000000000000003 /* Products */ = {
+      isa = PBXGroup;
+      children = (A1000000000000000000000D, A1000000000000000000000E, A1000000000000000000000F, );
+      sourceTree = "<group>";
+      name = Products;
+    };
+    A10000000000000000000004 /* App */ = {
+      isa = PBXGroup;
+      children = (A10000000000000000000007, A10000000000000000000008, A10000000000000000000030, A10000000000000000000031, A10000000000000000000032, A10000000000000000000033, A10000000000000000000034, A10000000000000000000035, A1000000000000000000003E, A1000000000000000000003F, A10000000000000000000040, A10000000000000000000041, A10000000000000000000042, A10000000000000000000043, A1000000000000000000004D, A10000000000000000000009, );
+      sourceTree = "<group>";
+      path = App;
+    };
+    A10000000000000000000005 /* Tests */ = {
+      isa = PBXGroup;
+      children = (A1000000000000000000000A, A1000000000000000000000B, A10000000000000000000036, A10000000000000000000044, A1000000000000000000004E, );
+      sourceTree = "<group>";
+      path = Tests;
+    };
+    A10000000000000000000006 /* UITests */ = {
+      isa = PBXGroup;
+      children = (A1000000000000000000000C, );
+      sourceTree = "<group>";
+      path = UITests;
+    };
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+    A10000000000000000000010 /* PlusOne */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A1000000000000000000001C;
+      buildPhases = (A10000000000000000000013, );
+      buildRules = ();
+      dependencies = ();
+      name = PlusOne;
+      productName = PlusOne;
+      productReference = A1000000000000000000000D;
+      productType = "com.apple.product-type.application";
+    };
+    A10000000000000000000011 /* PlusOneTests */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A1000000000000000000001D;
+      buildPhases = (A10000000000000000000014, );
+      buildRules = ();
+      dependencies = (A10000000000000000000027, );
+      name = PlusOneTests;
+      productName = PlusOneTests;
+      productReference = A1000000000000000000000E;
+      productType = "com.apple.product-type.bundle.unit-test";
+    };
+    A10000000000000000000012 /* PlusOneUITests */ = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = A1000000000000000000001E;
+      buildPhases = (A10000000000000000000015, );
+      buildRules = ();
+      dependencies = (A10000000000000000000028, );
+      name = PlusOneUITests;
+      productName = PlusOneUITests;
+      productReference = A1000000000000000000000F;
+      productType = "com.apple.product-type.bundle.ui-testing";
+    };
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+    A10000000000000000000001 /* Project object */ = {
+      isa = PBXProject;
+      attributes = { LastUpgradeCheck = 1640; TargetAttributes = { A10000000000000000000011 = { TestTargetID = A10000000000000000000010; }; A10000000000000000000012 = { TestTargetID = A10000000000000000000010; }; }; };
+      buildConfigurationList = A1000000000000000000001B;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = ru;
+      hasScannedForEncodings = 0;
+      knownRegions = (ru, en, Base, );
+      mainGroup = A10000000000000000000002;
+      productRefGroup = A10000000000000000000003;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (A10000000000000000000010, A10000000000000000000011, A10000000000000000000012, );
+    };
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+    A10000000000000000000013 /* Sources */ = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (A10000000000000000000016, A10000000000000000000017, A10000000000000000000037, A10000000000000000000038, A10000000000000000000039, A1000000000000000000003A, A1000000000000000000003B, A1000000000000000000003C, A10000000000000000000045, A10000000000000000000046, A10000000000000000000047, A10000000000000000000048, A10000000000000000000049, A1000000000000000000004A, A1000000000000000000004C, );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A10000000000000000000014 /* Sources */ = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (A10000000000000000000018, A10000000000000000000019, A1000000000000000000003D, A1000000000000000000004B, A1000000000000000000004F, );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    A10000000000000000000015 /* Sources */ = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (A1000000000000000000001A, );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+    A10000000000000000000027 /* PlusOne dependency */ = {
+      isa = PBXTargetDependency;
+      target = A10000000000000000000010;
+      targetProxy = A10000000000000000000029;
+    };
+    A10000000000000000000028 /* PlusOne dependency */ = {
+      isa = PBXTargetDependency;
+      target = A10000000000000000000010;
+      targetProxy = A1000000000000000000002A;
+    };
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+    A1000000000000000000001F /* Debug */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CLANG_ENABLE_MODULES = YES;
+        IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+        SDKROOT = iphoneos;
+        SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+        SWIFT_VERSION = 5.0;
+        TARGETED_DEVICE_FAMILY = 2;
+        ENABLE_TESTABILITY = YES;
+        DEBUG_INFORMATION_FORMAT = dwarf;
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+        SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+      };
+      name = Debug;
+    };
+    A10000000000000000000020 /* Release */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CLANG_ENABLE_MODULES = YES;
+        IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+        SDKROOT = iphoneos;
+        SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+        SWIFT_VERSION = 5.0;
+        TARGETED_DEVICE_FAMILY = 2;
+        DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+        SWIFT_COMPILATION_MODE = wholemodule;
+      };
+      name = Release;
+    };
+    A10000000000000000000021 /* Debug */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CODE_SIGN_STYLE = Automatic;
+        CURRENT_PROJECT_VERSION = 13;
+        GENERATE_INFOPLIST_FILE = NO;
+        INFOPLIST_FILE = App/Info.plist;
+        LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+        MARKETING_VERSION = 10.5.6;
+        PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+      };
+      name = Debug;
+    };
+    A10000000000000000000022 /* Release */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CODE_SIGN_STYLE = Automatic;
+        CURRENT_PROJECT_VERSION = 13;
+        GENERATE_INFOPLIST_FILE = NO;
+        INFOPLIST_FILE = App/Info.plist;
+        LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+        MARKETING_VERSION = 10.5.6;
+        PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+      };
+      name = Release;
+    };
+    A10000000000000000000023 /* Debug */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        BUNDLE_LOADER = "$(TEST_HOST)";
+        PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad.tests;
+        TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PlusOne.app/PlusOne";
+      };
+      name = Debug;
+    };
+    A10000000000000000000024 /* Release */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        BUNDLE_LOADER = "$(TEST_HOST)";
+        PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad.tests;
+        TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PlusOne.app/PlusOne";
+      };
+      name = Release;
+    };
+    A10000000000000000000025 /* Debug */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad.uitests;
+        TEST_TARGET_NAME = PlusOne;
+      };
+      name = Debug;
+    };
+    A10000000000000000000026 /* Release */ = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        GENERATE_INFOPLIST_FILE = YES;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad.uitests;
+        TEST_TARGET_NAME = PlusOne;
+      };
+      name = Release;
+    };
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+    A1000000000000000000001B /* Build configuration list */ = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A1000000000000000000001F, A10000000000000000000020, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A1000000000000000000001C /* Build configuration list */ = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A10000000000000000000021, A10000000000000000000022, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A1000000000000000000001D /* Build configuration list */ = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A10000000000000000000023, A10000000000000000000024, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    A1000000000000000000001E /* Build configuration list */ = {
+      isa = XCConfigurationList;
+      buildConfigurations = (A10000000000000000000025, A10000000000000000000026, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+/* End XCConfigurationList section */
+  };
+  rootObject = A10000000000000000000001;
+}
