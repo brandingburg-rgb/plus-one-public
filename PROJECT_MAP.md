@@ -12,7 +12,7 @@
 - `App/PlusOneApp.swift` — точка входа SwiftUI.
 - `App/ContentView.swift` — самодостаточный основной модуль: SwiftUI-интерфейс, `LyricsAPI` (LRCLIB), `KaraokeStore`, `OneSeekBar`, `PlaybackClock`, WebKit bridge и Media Session, нативный поиск Яндекс Музыки (`CatalogProbe`, `CatalogSearch`, `CatalogTrack`), локальная очередь с метаданными, караоке, Apple Translation, типизированный музыкальный контроллер `MusicCommandHandling`/`MusicCommand`. Базовый коммит импорта `af6cb1a`.
 - Голосовая основа v10.5 (отдельные файлы): `App/VoiceIntentParser.swift` (локальный офлайн-разбор русской команды и однозначный подбор трека), `App/SpeechRecognitionService.swift` (одна ограниченная сессия `SFSpeechRecognizer`, приоритет on-device), `App/SpeechSynthesisService.swift` (`AVSpeechSynthesizer`, реальный русский голос), `App/AudioSessionCoordinator.swift` (сохранение/восстановление общей аудиосессии, `playAndRecord`+`allowBluetoothA2DP`), `App/VoiceSessionCoordinator.swift` (единственный владелец одного голосового хода, типы `VoiceState`/`VoiceDiagnostics`/`VoiceCommandRouting`, политика ответа `VoiceResponsePolicy`), `App/MockVoiceServices.swift` (только DEBUG-моки для тестов).
-- AI/wake v10.6, этап A (отдельные файлы, без реальной сети): `App/AIProvider.swift` (`AIAction`/`AIUsage`/`AIRequest`/`AIResponse`/`AIProvider`), `App/AIConversation.swift` (`ConversationContext`, `UsageTracker`), `App/ActionValidator.swift` (структурная проверка плана), `App/IntentRouter.swift` (локально vs модель), `App/OfflineAIProvider.swift` (запасной провайдер), `App/AIHost.swift` (таймаут, отмена, учёт, офлайн-деградация), `App/WakeWordService.swift` (PoC активации по имени, `SpeechAnalyzer`/`DictationTranscriber` под iPadOS 26). Реальный провайдер не подключён.
+- AI/wake v10.6, этап A/B (отдельные файлы, без реальной сети): `App/AIProvider.swift` (`AIAction`/`AIUsage`/`AIRequest`/`AIResponse`/`AIProvider`), `App/AIConversation.swift` (`ConversationContext`, `UsageTracker`), `App/ActionValidator.swift` (структурная проверка плана), `App/IntentRouter.swift` (локально vs модель), `App/OfflineAIProvider.swift` (запасной провайдер), `App/AIHost.swift` (ограниченный таймаут, отдельная отмена `.cancelled`, учёт, офлайн-деградация), `App/WakeWordService.swift` (честная помодульная диагностика активации по имени и opt-in панель, `SpeechAnalyzer`/`DictationTranscriber` под iPadOS 26). Реальный провайдер не подключён.
 - `App/Info.plist` — конфигурация бандла. Содержит `NSMicrophoneUsageDescription` и `NSSpeechRecognitionUsageDescription`.
 - `PlusOne.xcodeproj` — Xcode-проект, общая схема `PlusOne`.
 
@@ -32,9 +32,11 @@
 ## Скрипты и сборка
 - `scripts/test-ipad.sh` — выбор iPad-симулятора и запуск XCTest на macOS.
 - `scripts/package-ipad.ps1` — перепаковка Release ZIP в неподписанный IPA на Windows.
-- `bench/run.mjs` — стенд сравнения моделей (mock по умолчанию, `--live` только с ключом владельца из окружения).
-- `bench/snapshot-check.mjs`, `bench/snapshot-build.mjs` — локальная проверка и сборка чистой публичной копии (без сети и без публикации).
-- `.github/workflows/ipad-ci.yml` — приватный CI: XCTest + Release для устройства. Запуск вручную или тегом `ci/ipad-*`. Не запускать без подтверждения бюджетной квоты.
+- `bench/run.mjs` — стенд сравнения моделей (mock по умолчанию, `--live` только с ключом владельца из окружения; пределы `--max-requests`/`--max-spend-micros`).
+- `bench/providers.mjs` — адаптеры mock/RouterAI/GigaChat (ключи только из окружения).
+- `bench/scenarios.mjs`, `bench/action-contract.json`, `bench/prices.json` — 50 сценариев по 11 категориям, общий контракт действий и реальный прайс для предела стоимости.
+- `bench/snapshot-check.mjs`, `bench/snapshot-build.mjs`, `bench/snapshot-policy.mjs` — проверка и сборка чистой публичной копии (allowlist, path-safety, скраббер; без сети, по умолчанию без публикации; `--sync` пишет в публичную папку).
+- `.github/workflows/ipad-ci.yml` — CI: XCTest + Release для устройства. Запуск вручную или тегом `ci/ipad-*`. Не запускать без подтверждения бюджетной квоты.
 
 ## Документация (корень)
 - `PROJECT_STATUS.md` — актуальный статус, контрольные прогоны, следующий шаг.
@@ -63,7 +65,7 @@
 - `docs/V10_5_5_IPAD_RETEST.md` — устойчивость воспроизведения после голосового хода, звук 10–40%, измерение времени переключения маршрута и классификация каталога.
 - `docs/V10_5_6_IPAD_RETEST.md` — физическое сравнение постоянной аудиосессии и восстановления на каждый голосовой ход, A2DP и отсутствие фонового захвата.
 - `docs/PLUSIK_CONTEXTUAL_HOST.md` — утверждённое будущее поведение контекстного ведущего.
-- `docs/V10_6_PUBLIC_SNAPSHOT.md` — стратегия и результат проверки безопасной публичной копии v10.6 (публикация не выполнялась).
+- `docs/V10_6_PUBLIC_SNAPSHOT.md` — стратегия и результат проверки безопасной публичной копии v10.6 (копия создана как `plus-one-public`, приватный архив сохранён).
 - `docs/IPAD_WINDOWS.md` — подпись и установка на iPad с Windows.
 - `docs/ROADMAP.md` — последовательность вех.
 - `docs/TECHNICAL_ARCHITECTURE.md`, `docs/PRODUCT_VISION.md`, `docs/DESIGN_PRINCIPLES.md`.
@@ -82,7 +84,7 @@
 
 ## Проверенная точка
 - Принятая физически контрольная версия — **v10.5.6** (ветка `feature/v10.5.6-persistent-audio-session`, код `06d7fe4`, метка `v10.5.6-recovery-point`). Приёмка 07.12.2026: 18 PASS, 0 FAIL, 0 BLOCKED. Последний коммит сверяй через `git log -1 --oneline`.
-- Текущая рабочая ветка — `feature/v10.6-ai-wake-foundation` от `06d7fe4` (этап A: публичный snapshot, стенд моделей, сменный AIProvider с mock, PoC активации по имени). Ветка `v10.6` A1–A5: локально 50/50 Node, Swift-разбор OK; реальная модель, Wake Word в продакшене, публичная копия и macOS CI ждут выбора/согласия владельца.
+- Текущая рабочая ветка — `feature/v10.6-ai-wake-foundation` от `06d7fe4` (этап A/B: безопасный публичный snapshot, стенд моделей с реальными адаптерами, сменный AIProvider с mock, честная диагностика активации по имени). Публичный репозиторий — `brandingburg-rgb/plus-one-public` (приватный архив — `brandingburg-rgb/plus-one`). Этап B: локально 71/71 Node, Swift-разбор OK; реальная модель/ключи, физическая проверка активации по имени и стабильный macOS CI — на стороне владельца.
 - CI v10.5.6: 47793853634 (99 модульных + 16 UI-тестов, Release для устройства). Локальный IPA v10.5.6: `artifacts/windows/PlusOne-iPadOS-v10.5.6-unsigned.ipa`, SHA-256 `53C29EB131FBA198C27DFC1EE69FD0EA26EB623A0DE50899EA35EC64ECF1D8B4`.
 - Предыдущие принятые версии: v10.5.3 (`2c330aa`, `v10.5.3-recovery-point`), v10.5 (`98c514c`), v10.2.2 (`5879d0f`).
 - Для сборки IPA локально: `scripts/package-ipad.ps1` требует PowerShell 7+; на PowerShell 5.1 совместимая копия использует предзагрузку `System.IO.Compression` и удаление существующего назначения перед `Move`.

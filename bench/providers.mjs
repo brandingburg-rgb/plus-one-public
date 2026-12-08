@@ -167,10 +167,22 @@ export class OpenAICompatibleProvider {
 //
 // GigaChat needs an OAuth token first, then an OpenAI-shaped chat completion.
 // Both hosts and the OAuth scope are read from the environment so nothing is
-// hard-coded as a current fact; the documented defaults can be overridden. The
-// exact model ids (e.g. "GigaChat", "GigaChat-Pro") must be confirmed against
-// the current provider documentation before a live run. The credential value is
-// never logged or stored in results.
+// hard-coded as a current fact; the documented defaults can be overridden.
+//
+// Verified against the current provider documentation (developers.sber.ru,
+// updated 2026-12):
+//   * Individuals still get a free freemium tier: 365M tokens for 12 months
+//     (250M Lite, 40M Pro, 25M Max, 50M Ultra), single-threaded, for personal
+//     non-commercial use. Scope `GIGACHAT_API_PERS`.
+//   * Model ids in a request: "GigaChat"/"GigaChat-2" (Lite), "-Pro"/"-2-Pro",
+//     "-Max"/"-2-Max", "GigaChat-3-Ultra".
+//   * Buying new packages after 2026-11-01 is closed; the unified target is
+//     `api.giga.chat`. The OAuth host is `ngw.devices.sberbank.ru:9443`.
+//   * IMPORTANT: requests require the Минцифры root certificate installed in
+//     the OS. Installing a global certificate is a system change the owner has
+//     NOT granted, so a live GigaChat run from this machine may be blocked; the
+//     RouterAI path needs no such change.
+// The credential value is never logged or stored in results.
 export class GigaChatProvider {
   constructor({ modelID, credentials, oauthURL, baseURL, scope, timeoutMs = 20000 }) {
     this.modelID = modelID || 'GigaChat';

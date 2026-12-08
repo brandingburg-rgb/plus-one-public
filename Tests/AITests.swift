@@ -372,8 +372,10 @@ final class AITests: XCTestCase {
     }
 
     func testOnlyContentAnswersAndRejectionsOpenAWindow() async {
-        XCTAssertEqual((await hostOutcome(.answer("готово"))).followUpPolicy, .followUp)
-        XCTAssertEqual((await hostOutcome(.playQuery("джаз"))).followUpPolicy, .none)
+        let answer = await hostOutcome(.answer("готово"))
+        XCTAssertEqual(answer.followUpPolicy, .followUp)
+        let play = await hostOutcome(.playQuery("джаз"))
+        XCTAssertEqual(play.followUpPolicy, .none)
         let rejected = AIHostOutcome.rejected(reason: "validator:empty-plan")
         XCTAssertEqual(rejected.followUpPolicy, .clarify)
     }
