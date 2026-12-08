@@ -22,25 +22,106 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, copyFileSync, writeFileSync, existsSync, rmSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { checkSnapshot, formatReport, verifyManifest, gitState } from './snapshot-check.mjs';
-import { selectFiles, isAllowedPath, destinationProblems, scrubLocalPaths, TEXT_EXTENSIONS, MANIFEST_NAME } from './snapshot-policy.mjs';
+import { selectFiles, isAllowedPath, destinationProblems, scrubLocalPaths, TEXT_EXTENSIONS, MANIFEST_NAME, MARKER_NAME } from './snapshot-policy.mjs';
 
 export { selectFiles, scrubLocalPaths, isAllowedPath, destinationProblems } from './snapshot-policy.mjs';
 
 // A marker written into a destination this tool created. It is the only thing
 // that authorises a recursive delete later, so a user's own folder is never
 // removed just because it shares a name.
-import { MARKER_NAME as MARKER } from './snapshot-policy.mjs';
+const MARKER = MARKER_NAME;
 
 export function parseArgs(argv, cwd = process.cwd()) {
   const options = { out: resolve(cwd, 'artifacts', 'public-snapshot'), check: false,
-                    scrubPaths: true, commit: null };
+                    scrubPaths: true, commit: null, sync: false };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--out') options.out = resolve(cwd, argv[++i]);
     else if (argv[i] === '--check') options.check = true;
     else if (argv[i] === '--no-scrub') options.scrubPaths = false;
     else if (argv[i] === '--commit') options.commit = argv[++i];
+    else if (argv[i] === '--sync') options.sync = true;
   }
   return options;
+}
+
+// Copies one file, scrubbing text content when requested.
+function copyOne(from, to, file, scrubPaths) {
+  mkdirSync(dirname(to), { recursive: true });
+  const ext = file.slice(file.lastIndexOf('.')).toLowerCase();
+  if (scrubPaths && TEXT_EXTENSIONS.has(ext)) {
+    const original = readFileSync(from, 'utf8');
+    const cleaned = scrubLocalPaths(original);
+    writeFileSync(to, cleaned);
+    return cleaned !== original;
+  }
+  copyFileSync(from, to);
+  return false;
+}
+
+// Updates an existing public checkout in place: replaces the allowlisted files
+// and removes any that are no longer published, while leaving `.git` (and its
+// single noreply commit) untouched. It never runs git commands itself.
+export function syncSnapshot({ cwd = process.cwd(), out, commit = null, scrubPaths = true } = {}) {
+  const problems = destinationProblems(cwd, out);
+  if (problems.length > 0) throw new Error(`unsafe destination: ${problems.join('; ')}`);
+  const state = gitState(cwd);
+  if (!state.clean) throw new Error(`the tracked tree is dirty (${state.dirty.length} path(s)); commit first`);
+
+  const source = commit || state.head;
+  if (commit && execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim() !== commit) {
+    throw new Error(`HEAD does not match the pinned commit ${commit}`);
+  }
+  const staging = `${out}.staging-${process.pid}`;
+  if (existsSync(staging)) rmSync(staging, { recursive: true, force: true });
+  const { selected } = listCommitFiles(cwd, source);
+  archiveFiles(cwd, source, selected, staging);
+
+  const preflight = checkSnapshot({ cwd: staging, files: selected });
+  if (!preflight.clean) {
+    rmSync(staging, { recursive: true, force: true });
+    throw new Error(`pre-flight scan found secret/PII patterns: ${preflight.flaggedFiles.map((f) => f.file).join(', ')}`);
+  }
+
+  // Remove only allowlisted/managed files that are no longer part of the set;
+  // never touch `.git` or the manifest/marker.
+  const wanted = new Set(selected);
+  const managed = [];
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.name === '.git') continue;
+      if (entry.isDirectory()) walk(join(dir, entry.name), rel);
+      else managed.push(rel);
+    }
+  };
+  if (existsSync(out)) walk(out, '');
+  let removed = 0;
+  for (const file of managed) {
+    if (file === MANIFEST_NAME || file === MARKER_NAME) continue;
+    if (!wanted.has(file)) {
+      rmSync(join(out, file), { force: true });
+      removed++;
+    }
+  }
+
+  let copied = 0;
+  let scrubbed = 0;
+  for (const file of selected) {
+    if (copyOne(join(staging, file), join(out, file), file, scrubPaths)) scrubbed++;
+    copied++;
+  }
+  rmSync(staging, { recursive: true, force: true });
+
+  const manifest = {
+    generatedAt: new Date().toISOString(),
+    source: `git archive ${source} (tracked, allowlisted)`,
+    commit: source, copied, scrubbed, removed, files: selected,
+  };
+  writeFileSync(join(out, MANIFEST_NAME), JSON.stringify(manifest, null, 2) + '\n');
+  if (!existsSync(join(out, MARKER_NAME))) {
+    writeFileSync(join(out, MARKER_NAME), 'created by bench/snapshot-build.mjs; safe to delete\n');
+  }
+  return { out, commit: source, copied, scrubbed, removed };
 }
 
 // Lists the tracked, allowlisted files of one commit.
@@ -112,17 +193,7 @@ export function buildSnapshot({ cwd = process.cwd(), out, check = false, scrubPa
   for (const file of selected) {
     const from = join(staging, file);
     if (!existsSync(from)) continue;
-    const destination = join(out, file);
-    mkdirSync(dirname(destination), { recursive: true });
-    const ext = file.slice(file.lastIndexOf('.')).toLowerCase();
-    if (scrubPaths && TEXT_EXTENSIONS.has(ext)) {
-      const original = readFileSync(from, 'utf8');
-      const cleaned = scrubLocalPaths(original);
-      if (cleaned !== original) scrubbed++;
-      writeFileSync(destination, cleaned);
-    } else {
-      copyFileSync(from, destination);
-    }
+    if (copyOne(from, join(out, file), file, scrubPaths)) scrubbed++;
     copied++;
   }
   rmSync(staging, { recursive: true, force: true });
@@ -151,15 +222,21 @@ const invokedDirectly = process.argv[1] && resolve(process.argv[1]).endsWith('sn
 if (invokedDirectly) {
   const options = parseArgs(process.argv.slice(2));
   try {
-    const result = buildSnapshot({ out: options.out, check: options.check,
-                                   scrubPaths: options.scrubPaths, commit: options.commit });
-    process.stdout.write(`snapshot built at ${result.out}\n`);
-    process.stdout.write(`commit=${result.commit} copied=${result.copied} scrubbed=${result.scrubbed} excluded=${result.excluded}\n`);
-    if (!result.verification.ok) {
-      process.stdout.write(`manifest mismatch:\n  ${result.verification.problems.join('\n  ')}\n`);
-      process.exit(1);
+    if (options.sync) {
+      const result = syncSnapshot({ out: options.out, scrubPaths: options.scrubPaths, commit: options.commit });
+      process.stdout.write(`public snapshot synced at ${result.out}\n`);
+      process.stdout.write(`commit=${result.commit} copied=${result.copied} scrubbed=${result.scrubbed} removed=${result.removed}\n`);
+    } else {
+      const result = buildSnapshot({ out: options.out, check: options.check,
+                                     scrubPaths: options.scrubPaths, commit: options.commit });
+      process.stdout.write(`snapshot built at ${result.out}\n`);
+      process.stdout.write(`commit=${result.commit} copied=${result.copied} scrubbed=${result.scrubbed} excluded=${result.excluded}\n`);
+      if (!result.verification.ok) {
+        process.stdout.write(`manifest mismatch:\n  ${result.verification.problems.join('\n  ')}\n`);
+        process.exit(1);
+      }
+      if (result.report) process.stdout.write(formatReport(result.report) + '\n');
     }
-    if (result.report) process.stdout.write(formatReport(result.report) + '\n');
   } catch (error) {
     process.stderr.write(`snapshot build refused: ${error.message}\n`);
     process.exit(1);

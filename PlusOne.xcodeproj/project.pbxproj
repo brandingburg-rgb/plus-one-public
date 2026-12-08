@@ -418,11 +418,11 @@
       isa = XCBuildConfiguration;
       buildSettings = {
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 13;
+        CURRENT_PROJECT_VERSION = 14;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = App/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        MARKETING_VERSION = 10.5.6;
+        MARKETING_VERSION = 10.6;
         PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad;
         PRODUCT_NAME = "$(TARGET_NAME)";
       };
@@ -432,11 +432,11 @@
       isa = XCBuildConfiguration;
       buildSettings = {
         CODE_SIGN_STYLE = Automatic;
-        CURRENT_PROJECT_VERSION = 13;
+        CURRENT_PROJECT_VERSION = 14;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = App/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        MARKETING_VERSION = 10.5.6;
+        MARKETING_VERSION = 10.6;
         PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad;
         PRODUCT_NAME = "$(TARGET_NAME)";
       };

@@ -278,7 +278,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.5.6 · голос",
+            "+ONE v10.6 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",

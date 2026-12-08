@@ -1,11 +1,10 @@
 {
-  "generatedAt": "2026-12-08T07:14:52.437Z",
-  "source": "git archive 6b260d7d568063ba0982f0e94348b49570f7d6c3 (tracked, allowlisted)",
-  "commit": "6b260d7d568063ba0982f0e94348b49570f7d6c3",
+  "generatedAt": "2026-12-08T07:20:14.251Z",
+  "source": "git archive cbd947181cecf6083ce3b1081d7fed679741c2a9 (tracked, allowlisted)",
+  "commit": "cbd947181cecf6083ce3b1081d7fed679741c2a9",
   "copied": 77,
   "scrubbed": 2,
-  "tracked": 79,
-  "excluded": 2,
+  "removed": 0,
   "files": [
     ".agents/skills/plusone-ci-qa/SKILL.md",
     ".agents/skills/plusone-design-review/SKILL.md",

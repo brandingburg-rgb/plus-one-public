@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 
 import { scanText, scanPath, checkSnapshot, formatReport, verifyManifest, gitState } from '../bench/snapshot-check.mjs';
-import { selectFiles, scrubLocalPaths, parseArgs, buildSnapshot, destinationProblems, isAllowedPath } from '../bench/snapshot-build.mjs';
+import { selectFiles, scrubLocalPaths, parseArgs, buildSnapshot, syncSnapshot, destinationProblems, isAllowedPath } from '../bench/snapshot-build.mjs';
 import { TEXT_EXTENSIONS } from '../bench/snapshot-policy.mjs';
 
 test('scanText flags secrets, keys and local user paths but never echoes values', () => {
@@ -131,12 +131,19 @@ test('snapshot build args default to a safe local destination with scrubbing on'
   const defaults = parseArgs([]);
   assert.equal(defaults.check, false);
   assert.equal(defaults.scrubPaths, true);
+  assert.equal(defaults.sync, false);
   assert.match(defaults.out, /artifacts[\\/]public-snapshot$/);
-  const custom = parseArgs(['--out', 'somewhere', '--check', '--no-scrub', '--commit', 'abc123']);
+  const custom = parseArgs(['--out', 'somewhere', '--check', '--no-scrub', '--commit', 'abc123', '--sync']);
   assert.equal(custom.check, true);
   assert.equal(custom.scrubPaths, false);
   assert.equal(custom.commit, 'abc123');
+  assert.equal(custom.sync, true);
   assert.match(custom.out, /somewhere$/);
+});
+
+test('syncSnapshot refuses an unsafe destination before touching anything', () => {
+  assert.throws(() => syncSnapshot({ cwd: process.cwd(), out: process.cwd() }), /unsafe destination/);
+  assert.throws(() => syncSnapshot({ cwd: process.cwd(), out: homedir() }), /unsafe destination/);
 });
 
 test('verifyManifest reports a missing manifest and a clean empty set', () => {
