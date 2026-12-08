@@ -15,7 +15,12 @@ concurrency:
 
 jobs:
   ipad:
-    runs-on: macos-15
+    # The arm64 `macos-15` pool was persistently congested (jobs never acquired
+    # a runner: "not acquired by Runner of type hosted"). The Intel image
+    # `macos-15-intel` ships the identical toolchain (Xcode 26.3 = 17C529,
+    # iPad (A16)/iOS 26.2 simulator) and produces the same arm64 device build,
+    # so use it to route around the arm64 capacity shortage.
+    runs-on: macos-15-intel
     # A cold runner spends most of the budget compiling the Debug test bundle
     # and the Release device build; the 16 UI tests alone take ~5 minutes. 20
     # minutes no longer fit, so the whole job is capped at 45.
