@@ -367,7 +367,9 @@ final class MusicQueueTests: XCTestCase {
         empty.run("fixture", origin: .automatic) { web, url in
             web.loadHTMLString("<h1>Ничего не нашли</h1>", baseURL: url)
         }
-        for _ in 0..<75 where empty.isBusy { try await Task.sleep(for: .milliseconds(50)) }
+        // The web content process can be slow to launch on a cold CI runner, so
+        // allow a generous window before declaring the search still in progress.
+        for _ in 0..<200 where empty.isBusy { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(empty.automaticReport.stage, "empty")
         XCTAssertNil(empty.automaticReport.failure)
         XCTAssertEqual(empty.state, .idle)
@@ -376,7 +378,7 @@ final class MusicQueueTests: XCTestCase {
         broken.run("fixture", origin: .automatic) { web, url in
             web.loadHTMLString("<h1>Loading</h1>", baseURL: url)
         }
-        for _ in 0..<75 where broken.isBusy { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<200 where broken.isBusy { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(broken.automaticReport.failure, .javascript)
         XCTAssertNotNil(broken.automaticReport.code)
         XCTAssertEqual(broken.state, .idle)

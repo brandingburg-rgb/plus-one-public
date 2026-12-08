@@ -132,7 +132,18 @@ struct WakeWordGate {
     /// True when a recognized phrase begins with the wake name.
     static func startsWithName(_ phrase: String) -> Bool {
         let text = VoiceIntentParser.normalize(phrase)
-        return text == name || text.hasPrefix(name + " ")
+        guard text == name || text.hasPrefix(name + " ") else { return false }
+        // `normalize` turns every separator (comma, hyphen, punctuation) into a
+        // space, so "плюсик-друг" would look like the name followed by a word.
+        // Require the character right after the name in the *original* phrase to
+        // be a real separator: a letter or a hyphen glues the name into a longer
+        // word and must not trigger activation ("плюсик-друг" is not the name).
+        let folded = phrase
+            .folding(options: [.caseInsensitive], locale: Locale(identifier: "ru_RU"))
+            .replacingOccurrences(of: "ё", with: "е")
+        guard let range = folded.range(of: name) else { return false }
+        guard let next = folded[range.upperBound...].first else { return true }
+        return !(next.isLetter || next.isNumber || next == "-" || next == "_")
     }
 
     /// The command after the name, or an empty string when only the name was

@@ -16,7 +16,10 @@ concurrency:
 jobs:
   ipad:
     runs-on: macos-15
-    timeout-minutes: 20
+    # A cold runner spends most of the budget compiling the Debug test bundle
+    # and the Release device build; the 16 UI tests alone take ~5 minutes. 20
+    # minutes no longer fit, so the whole job is capped at 45.
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:

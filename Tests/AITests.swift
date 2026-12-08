@@ -106,11 +106,14 @@ final class AITests: XCTestCase {
     }
 
     func testValidatorCapsPlanSizeAndLengths() {
-        let validator = ActionValidator(maxSteps: 1)
-        guard case .failure(.tooManySteps) = validator.validate(
+        // A one-step cap: a two-step plan must be refused by the cap itself.
+        let single = ActionValidator(maxSteps: 1)
+        guard case .failure(.tooManySteps) = single.validate(
             [.next, .pause], allowed: Set(AIActionKind.allCases)) else {
             return XCTFail("a plan over the cap must be refused")
         }
+        // A roomier cap, so the duplicate search is actually reached.
+        let validator = ActionValidator()
         guard case .failure(.queryTooLong) = validator.validate(
             [.playQuery(String(repeating: "a", count: 200))], allowed: [.playQuery]) else {
             return XCTFail("an over-long query must be refused")
@@ -241,6 +244,9 @@ final class AITests: XCTestCase {
         XCTAssertEqual(outcome, .cancelled, "a person's cancel must be reported honestly")
         XCTAssertTrue(outcome.plan.isEmpty, "a cancel must never invent an action")
         XCTAssertEqual(outcome.text, "", "a cancel must be silent")
+        // `cancel()` wakes the wait immediately, but the provider records the
+        // cancellation only once its own sleep throws — a hop later. Let it settle.
+        for _ in 0..<50 where mock.cancelled == 0 { try? await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(mock.cancelled, 1)
     }
 
