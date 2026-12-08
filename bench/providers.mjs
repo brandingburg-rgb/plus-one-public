@@ -8,6 +8,7 @@
 
 import { normalize, hashSeed } from './lib.mjs';
 import { CATALOG } from './scenarios.mjs';
+import { randomUUID } from 'node:crypto';
 
 // The system instruction sent to a real model. It is the source of truth for
 // the reply shape: a short `say` line and a bounded `plan` of typed steps. A
@@ -37,6 +38,17 @@ export function mockReply(phrase) {
   const has = (needle) => padded.includes(` ${needle} `);
   const hasAny = (needles) => needles.some(has);
   if (/^$/.test(text)) return JSON.stringify({ say: 'Не понял команду.', plan: [{ action: 'noAction' }] });
+
+  // A negated command never becomes its opposite (mirrors the Swift parser).
+  if (/\bне (включай|ставить|ставь|врубай|запускай|выключай|останавливай|переключай|играй|надо|делай|ищи)\b/.test(text)
+      || text === 'не' || text.startsWith('не ') || text.startsWith('ничего не')) {
+    return JSON.stringify({ say: 'Хорошо, не буду.', plan: [{ action: 'noAction' }] });
+  }
+  // Cancellation / finishing the conversation.
+  if (['отмена', 'хватит', 'закончи разговор', 'на этом все'].includes(text)) {
+    return JSON.stringify({ say: 'Хорошо.', plan: [{ action: 'noAction' }] });
+  }
+
   if (hasAny(['пауза', 'паузу', 'стоп', 'останови', 'приостанови'])) return one('pause');
   if (hasAny(['продолжай', 'продолжи', 'возобнови', 'сними с паузы'])) return one('resume');
   if (has('следующая') || has('следующий') || has('дальше')) return one('next');
@@ -46,13 +58,21 @@ export function mockReply(phrase) {
   if (has('караоке') || has('к музыке') || has('вернись') || text.includes('что сейчас играет') || text.includes('что играет')) {
     return one('noAction');
   }
+  // A dependent follow-up turn: "не эту, другую" asks for another selection.
+  if (text.includes('другую') || text.includes('эту не надо') || text.includes('не эту')) {
+    return JSON.stringify({ say: 'Уточни, пожалуйста.', plan: [{ action: 'clarify' }] });
+  }
+  // A question about the current song.
+  if (/кто (ее|её|эту|это) поет|кто поет|о чем эта песня|о чём эта песня|про что песня/.test(text)) {
+    return answer('Это песня из твоего плейлиста, исполняет её известный артист.');
+  }
   if (/(включи|поставь|вруби|включай) музык/.test(text) || text === 'поставь') return one('startMusic');
-  if (/что нибудь|что то|под настроение|в стиле|похожее|для танцев|повеселее|погрустнее|для вечеринки|для вечера|для медитации/.test(text)) {
+  if (/что нибудь|что то|под настроение|в стиле|похожее|для танцев|повеселее|погрустнее|для вечеринки|для вечера|для медитации|поспокойнее/.test(text)) {
     return JSON.stringify({ say: '', plan: [{ action: 'playQuery', query: text.replace(/^(включи|поставь)\s+/, '') }] });
   }
   if (has('шутку') || has('шутка')) return answer('Пока не готов шутить, но я учусь.');
   if (hasAny(['почему', 'расскажи', 'умеешь', 'факт', 'поговорим']) || text.includes('как дела') ||
-      text.includes('кто такой') || text.includes('о чем')) {
+      text.includes('кто такой') || text.includes('кто такая') || text.includes('о чем') || text.includes('о чём')) {
     return answer('Пока не готов ответить, но я учусь.');
   }
   // A concrete named request stays a search carrying the person's own words;
@@ -87,6 +107,18 @@ export class MockProvider {
 
 // --- Generic OpenAI-compatible provider (RouterAI and similar) ---
 
+// Builds the chat messages for one scenario. A scenario may declare prior turns
+// (`context`) so a genuinely multi-turn exchange is sent as real conversation
+// history, not a single stateless request.
+export function buildMessages(phrase, scenario = null) {
+  const messages = [{ role: 'system', content: SYSTEM_PROMPT }];
+  for (const turn of scenario?.context ?? []) {
+    messages.push({ role: turn.role === 'plusik' ? 'assistant' : 'user', content: turn.text });
+  }
+  messages.push({ role: 'user', content: phrase });
+  return messages;
+}
+
 // RouterAI exposes an OpenAI-compatible endpoint. The base URL is configurable
 // so the value is never hard-coded as an unverified fact; the default is the
 // documented public host and can be overridden with ROUTERAI_BASE_URL.
@@ -100,7 +132,7 @@ export class OpenAICompatibleProvider {
 
   get identifier() { return this.modelID; }
 
-  async respond(phrase) {
+  async respond(phrase, scenario = null) {
     if (!this.apiKey) throw new Error('missing-api-key');
     const started = Date.now();
     const controller = new AbortController();
@@ -113,10 +145,88 @@ export class OpenAICompatibleProvider {
           model: this.modelID,
           temperature: 0.2,
           max_tokens: 256,
-          messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
-            { role: 'user', content: phrase },
-          ],
+          messages: buildMessages(phrase, scenario),
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`http-${res.status}`);
+      const data = await res.json();
+      const raw = data?.choices?.[0]?.message?.content ?? '';
+      const usage = {
+        promptTokens: data?.usage?.prompt_tokens ?? 0,
+        completionTokens: data?.usage?.completion_tokens ?? 0,
+      };
+      return { raw, usage, latencyMs: Date.now() - started };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+// --- GigaChat (Sber) ---
+//
+// GigaChat needs an OAuth token first, then an OpenAI-shaped chat completion.
+// Both hosts and the OAuth scope are read from the environment so nothing is
+// hard-coded as a current fact; the documented defaults can be overridden. The
+// exact model ids (e.g. "GigaChat", "GigaChat-Pro") must be confirmed against
+// the current provider documentation before a live run. The credential value is
+// never logged or stored in results.
+export class GigaChatProvider {
+  constructor({ modelID, credentials, oauthURL, baseURL, scope, timeoutMs = 20000 }) {
+    this.modelID = modelID || 'GigaChat';
+    this.credentials = credentials;
+    this.oauthURL = oauthURL || 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth';
+    this.baseURL = (baseURL || 'https://gigachat.devices.sberbank.ru/api/v1').replace(/\/+$/, '');
+    this.scope = scope || 'GIGACHAT_API_PERS';
+    this.timeoutMs = timeoutMs;
+    this.token = null;
+    this.tokenExpiresAt = 0;
+  }
+
+  get identifier() { return this.modelID; }
+
+  async #accessToken() {
+    if (this.token && Date.now() < this.tokenExpiresAt) return this.token;
+    if (!this.credentials) throw new Error('missing-credentials');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const res = await fetch(this.oauthURL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${this.credentials}`,
+          RqUID: randomUUID(),
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `scope=${encodeURIComponent(this.scope)}`,
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`oauth-http-${res.status}`);
+      const data = await res.json();
+      if (!data?.access_token) throw new Error('oauth-no-token');
+      this.token = data.access_token;
+      // Refresh a minute before the provider says it expires.
+      this.tokenExpiresAt = (data.expires_at ? Number(data.expires_at) : Date.now() + 25 * 60 * 1000) - 60 * 1000;
+      return this.token;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async respond(phrase, scenario = null) {
+    const token = await this.#accessToken();
+    const started = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    try {
+      const res = await fetch(`${this.baseURL}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          model: this.modelID,
+          temperature: 0.2,
+          max_tokens: 256,
+          messages: buildMessages(phrase, scenario),
         }),
         signal: controller.signal,
       });
@@ -145,6 +255,17 @@ export function makeProvider({ provider, model, live, env = process.env }) {
       const key = env.ROUTERAI_API_KEY;
       if (!key) throw new Error('ROUTERAI_API_KEY is not set; refusing to run live without a key');
       return new OpenAICompatibleProvider({ modelID: model, apiKey: key, baseURL: env.ROUTERAI_BASE_URL });
+    }
+    case 'gigachat': {
+      const credentials = env.GIGACHAT_CREDENTIALS;
+      if (!credentials) throw new Error('GIGACHAT_CREDENTIALS is not set; refusing to run live without credentials');
+      return new GigaChatProvider({
+        modelID: model,
+        credentials,
+        oauthURL: env.GIGACHAT_OAUTH_URL,
+        baseURL: env.GIGACHAT_BASE_URL,
+        scope: env.GIGACHAT_SCOPE,
+      });
     }
     default:
       throw new Error(`unknown provider: ${provider}`);

@@ -118,13 +118,16 @@ final class AIHost {
     private var activeRace: TimeoutRace?
     private(set) var lastRoute = "—"
 
-    init(provider: AIProvider, fallback: AIProvider = OfflineAIProvider(),
+    init(provider: AIProvider, fallback: AIProvider? = nil,
          validator: ActionValidator = ActionValidator(),
-         usage: UsageTracker = UsageTracker()) {
+         usage: UsageTracker? = nil) {
         self.provider = provider
-        self.fallback = fallback
+        // The actor-isolated defaults are built here (not as default arguments,
+        // which are evaluated in a nonisolated context) so the host stays
+        // @MainActor-clean.
+        self.fallback = fallback ?? OfflineAIProvider()
         self.validator = validator
-        self.usage = usage
+        self.usage = usage ?? UsageTracker()
     }
 
     var usageReport: String { usage.report }

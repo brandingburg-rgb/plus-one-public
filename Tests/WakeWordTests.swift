@@ -121,4 +121,52 @@ final class WakeWordTests: XCTestCase {
                           "a finished refresh must leave the checking state")
         XCTAssertTrue(reported.contains(.checking), "the panel must see the in-progress state")
     }
+
+    func testDiagnosticsNeverClaimDeviceValidationBeforeMeasurement() {
+        var diagnostics = WakeWordDiagnostics()
+        diagnostics.primary = WakeWordAvailability(state: .available, apiAvailable: true,
+                                                   russianInstalled: true, module: .dictation,
+                                                   reason: "ready")
+        XCTAssertFalse(diagnostics.validatedOnDevice)
+        XCTAssertTrue(diagnostics.statusLine.contains("НЕ подтверждена"),
+                      "without a physical measurement the panel must not claim success")
+        XCTAssertTrue(diagnostics.reportText.contains("не подтверждено на устройстве"),
+                      "the per-mechanism wording must stay honest")
+        diagnostics.validatedOnDevice = true
+        XCTAssertTrue(diagnostics.statusLine.contains("проверена на этом iPad"))
+    }
+
+    func testDiagnosticsListsEveryMechanismHonestly() {
+        var diagnostics = WakeWordDiagnostics()
+        diagnostics.primary = WakeWordAvailability(state: .unsupportedLocale)
+        let byMechanism = Dictionary(uniqueKeysWithValues:
+            diagnostics.mechanisms.map { ($0.mechanism, $0.state) })
+        XCTAssertEqual(byMechanism.count, WakeWordMechanism.allCases.count)
+        // Without the iOS 26 API the SpeechAnalyzer mechanism is not available.
+        XCTAssertEqual(byMechanism[.speechAnalyzer], .unsupportedOS)
+        // Sherpa-ONNX has no Russian KWS model in the project.
+        XCTAssertEqual(byMechanism[.sherpaOnnx], .unsupportedLocale)
+        XCTAssertTrue(diagnostics.reportText.contains("Sherpa-ONNX"))
+    }
+
+    func testDiagnosticStoreRefusesToEnableWithoutARussianLocale() async {
+        let mock = MockWakeWordService()
+        mock.availability = WakeWordAvailability(state: .unsupportedLocale, reason: "нет ru")
+        let store = WakeWordDiagnosticStore(service: mock)
+        store.setEnabled(true)
+        XCTAssertFalse(store.enabled, "an unusable locale must not enable the name wait")
+        XCTAssertTrue(store.diagnostics.note.contains("нельзя включить"))
+        XCTAssertEqual(mock.started, 0)
+    }
+
+    func testDiagnosticStoreDisablesInOneAction() async {
+        let mock = MockWakeWordService()
+        let store = WakeWordDiagnosticStore(service: mock)
+        store.setEnabled(true)
+        XCTAssertTrue(store.enabled)
+        XCTAssertEqual(mock.started, 1)
+        store.setEnabled(false)
+        XCTAssertFalse(store.enabled)
+        XCTAssertEqual(mock.stopped, 1, "disabling must stop and release at once")
+    }
 }

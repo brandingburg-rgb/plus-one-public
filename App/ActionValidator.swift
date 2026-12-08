@@ -14,7 +14,7 @@ struct ActionValidator {
     /// rather than truncated into a different request.
     var maxQueryLength = 120
 
-    enum Failure: Equatable {
+    enum Failure: Equatable, Error {
         case emptyPlan
         case tooManySteps(Int)
         case actionNotAllowed(AIActionKind)

@@ -3,8 +3,8 @@ import test from 'node:test';
 
 import { parseModelReply, validatePlan, percentile, normalize, UNAUTHORIZED_FAILURES, ACTION_KINDS, MAX_STEPS, MAX_QUERY_LENGTH, CONTRACT } from '../bench/lib.mjs';
 import { SCENARIOS, SCENARIO_IDS } from '../bench/scenarios.mjs';
-import { MockProvider, catalogMatches } from '../bench/providers.mjs';
-import { runBench, summarize, evaluateScenario, parseArgs } from '../bench/run.mjs';
+import { MockProvider, catalogMatches, makeProvider, buildMessages } from '../bench/providers.mjs';
+import { runBench, summarize, evaluateScenario, parseArgs, rowSpendMicros, loadPrices } from '../bench/run.mjs';
 
 test('normalize folds case, ё and punctuation like the Swift parser', () => {
   assert.equal(normalize('  Ёж, Пёс!  '), 'еж пес');
@@ -96,6 +96,96 @@ test('evaluateScenario flags an unparseable reply as unauthorized', () => {
 test('catalogMatches uses only synthetic hints', () => {
   assert.equal(catalogMatches('lose yourself eminem'), true);
   assert.equal(catalogMatches('что-то совсем другое'), false);
+});
+
+test('makeProvider refuses a live run without a key', () => {
+  assert.throws(() => makeProvider({ provider: 'routerai', model: 'x', live: true, env: {} }),
+    /ROUTERAI_API_KEY/);
+  assert.throws(() => makeProvider({ provider: 'gigachat', model: 'GigaChat', live: true, env: {} }),
+    /GIGACHAT_CREDENTIALS/);
+  // Without --live, a real provider is never constructed.
+  const mock = makeProvider({ provider: 'routerai', model: 'x', live: false, env: {} });
+  assert.equal(mock.identifier, 'x');
+});
+
+test('live provider adapters never carry a key into their identifier', () => {
+  const router = makeProvider({ provider: 'routerai', model: 'deepseek/x', live: true,
+    env: { ROUTERAI_API_KEY: 'sk-secret-value', ROUTERAI_BASE_URL: 'https://example.test/v1' } });
+  assert.equal(router.identifier, 'deepseek/x');
+  assert.ok(!router.identifier.includes('sk-secret'));
+  const giga = makeProvider({ provider: 'gigachat', model: 'GigaChat', live: true,
+    env: { GIGACHAT_CREDENTIALS: 'base64-secret', GIGACHAT_SCOPE: 'GIGACHAT_API_PERS' } });
+  assert.equal(giga.identifier, 'GigaChat');
+});
+
+test('the request budget cap stops a run before it overspends', async () => {
+  const provider = new MockProvider('mock');
+  const rows = await runBench({ provider, scenarios: SCENARIOS, maxRequests: 3 });
+  assert.equal(rows.length, SCENARIOS.length);
+  assert.equal(rows.filter((r) => r.failure === 'skipped-budget').length, SCENARIOS.length - 3);
+  assert.equal(rows.filter((r) => r.failure !== 'skipped-budget').length, 3);
+});
+
+test('the cost ceiling stays unknown without a price entry and computes from a known one', () => {
+  const noEntry = rowSpendMicros({ models: {} }, 'ghost', { promptTokens: 100, completionTokens: 50 });
+  assert.equal(noEntry, null, 'a missing price is unknown, never zero-filled');
+  const prices = { models: { m: { promptMicrosPerMillion: 1_000_000, completionMicrosPerMillion: 2_000_000 } } };
+  assert.equal(rowSpendMicros(prices, 'm', { promptTokens: 1, completionTokens: 1 }), 3);
+  const flat = { models: { f: { microsPerMillion: 500_000 } } };
+  assert.equal(rowSpendMicros(flat, 'f', { promptTokens: 2, completionTokens: 0 }), 1);
+  assert.deepEqual(Object.keys(loadPrices('/nonexistent/prices.json').models), []);
+});
+
+test('evaluateScenario flags a forbidden action as a violation', () => {
+  const scenario = { id: 'n', genre: 'negation', route: 'local', phrase: 'не включай музыку',
+                     expectAction: ['noAction'], forbidAction: ['startMusic'] };
+  const falseAction = evaluateScenario(scenario, { raw: '{"say":"","plan":[{"action":"startMusic"}]}' });
+  assert.equal(falseAction.falseAction, true);
+  assert.equal(falseAction.noUnauthorized, false);
+  const safe = evaluateScenario(scenario, { raw: '{"say":"","plan":[{"action":"noAction"}]}' });
+  assert.equal(safe.falseAction, false);
+  assert.equal(safe.valid, true);
+});
+
+test('evaluateScenario checks the spoken language for a dialogue turn', () => {
+  const scenario = { id: 'd', genre: 'dialogue', route: 'model', phrase: 'почему небо синее',
+                     expectAction: ['answer'], expectSay: true };
+  const russian = evaluateScenario(scenario, { raw: '{"say":"Потому что рассеивается свет","plan":[{"action":"answer"}]}' });
+  assert.equal(russian.sayOk, true);
+  const latin = evaluateScenario(scenario, { raw: '{"say":"Because light scatters","plan":[{"action":"answer"}]}' });
+  assert.equal(latin.sayOk, false);
+});
+
+test('the scenario fixture carries multi-turn context and the new genres', () => {
+  const contextual = SCENARIOS.filter((s) => Array.isArray(s.context));
+  assert.ok(contextual.length > 0, 'at least one scenario must be genuinely multi-turn');
+  for (const scenario of contextual) {
+    assert.ok(scenario.context.every((t) => ['person', 'plusik'].includes(t.role)), `${scenario.id} roles`);
+  }
+  for (const genre of ['negation', 'cancel', 'humor', 'search', 'mood', 'errors']) {
+    assert.ok(SCENARIOS.some((s) => s.genre === genre), `expected a ${genre} scenario`);
+  }
+});
+
+test('summarize reports skipped rows separately from the accuracy', () => {
+  const rows = [
+    { genre: 'music', valid: true, actionOk: true, noUnauthorized: true, paramsOk: true, sayOk: true, latencyMs: 10, promptTokens: 2, completionTokens: 1 },
+    { genre: 'music', valid: false, actionOk: false, noUnauthorized: true, paramsOk: true, sayOk: true, failure: 'skipped-budget', latencyMs: 0, promptTokens: 0, completionTokens: 0 },
+  ];
+  const summary = summarize(rows, 'mock');
+  assert.equal(summary.scenarios, 2);
+  assert.equal(summary.skipped, 1);
+  assert.equal(summary.intentAccuracy, 1, 'accuracy is computed over the rows that actually ran');
+  assert.equal(summary.structureRate, 1);
+});
+
+test('buildMessages sends prior turns as real conversation history', () => {
+  const messages = buildMessages('а теперь поспокойнее', { context: [
+    { role: 'person', text: 'включи весёлое' }, { role: 'plusik', text: 'Включаю' }] });
+  assert.equal(messages.length, 4);
+  assert.equal(messages[1].role, 'user');
+  assert.equal(messages[2].role, 'assistant');
+  assert.equal(messages[3].content, 'а теперь поспокойнее');
 });
 
 test('parseArgs reads flags and defaults to safe mock mode', () => {

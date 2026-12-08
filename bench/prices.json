@@ -1,0 +1,6 @@
+{
+  "$comment": "Optional local price table for the bench cost ceiling. Values are micros of the billing currency per 1,000,000 tokens, supplied by the owner from the CURRENT official price list (never guessed). When a model has no entry here, a live run with --max-spend-micros refuses to start rather than risk an unbounded spend. This file is safe to commit: it carries prices, never keys.",
+  "currency": "RUB",
+  "microsPerUnit": 1000000,
+  "models": {}
+}

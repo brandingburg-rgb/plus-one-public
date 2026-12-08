@@ -5054,6 +5054,7 @@ struct ContentView: View, MusicCommandHandling {
             allowsNetworkRecognition: { UserDefaults.standard.bool(forKey: "plusone.voice.networkConsent") },
             policy: .silentSuccess))
         #endif
+        _wakeWord = StateObject(wrappedValue: WakeWordDiagnosticStore(service: WakeWordDiagnosticStore.makeService()))
         #if DEBUG && targetEnvironment(simulator)
         if OneMusicLoginTest.usesMockPlayback {
             _karaoke = StateObject(wrappedValue: OneMusicLoginTest.makeMockKaraoke())
@@ -5077,6 +5078,7 @@ struct ContentView: View, MusicCommandHandling {
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
     @State private var showSearchPreview = false
+    @StateObject private var wakeWord: WakeWordDiagnosticStore
     @State private var queueEndDecision = "—"
     @AppStorage("plusone.queueMeta.v1") private var queueMetaJSON = ""
 
@@ -7244,6 +7246,8 @@ struct ContentView: View, MusicCommandHandling {
                 .disabled(voice.state.isBusy || !experimentalMusicDucking)
                 .accessibilityIdentifier("diagnostics.musicDuckingPercent")
 
+            wakeWordSection
+
             .buttonStyle(.bordered)
 
             ScrollView {
@@ -7257,7 +7261,9 @@ struct ContentView: View, MusicCommandHandling {
                     "\n\n" +
                     test.report +
                     "\n\n" +
-                    karaoke.diagnostics
+                    karaoke.diagnostics +
+                    "\n\n" +
+                    wakeWord.diagnostics.reportText
                 )
 
                 .font(
@@ -7279,7 +7285,46 @@ struct ContentView: View, MusicCommandHandling {
         }
     }
 
-    // MARK: - Root
+    /// The honest, opt-in local wake-word panel (§8). It is off by default, only
+    /// offers the switch after the asynchronous probe reports a usable Russian
+    /// locale, can be disabled in one action, and never claims the feature works
+    /// before a physical measurement.
+    private var wakeWordSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Активация по имени «Плюсик»")
+                    .font(.caption.bold())
+                Spacer()
+                Button("Проверить") {
+                    Task { await wakeWord.refresh() }
+                }
+                .font(.caption)
+                .accessibilityIdentifier("diagnostics.wakeWord.probe")
+            }
+            HStack(spacing: 8) {
+                Toggle("Слушать имя", isOn: Binding(
+                    get: { wakeWord.enabled },
+                    set: { wakeWord.setEnabled($0) }))
+                    .toggleStyle(.switch)
+                    .font(.caption)
+                    .disabled(!wakeWord.diagnostics.primary.isUsable && !wakeWord.enabled)
+                    .accessibilityIdentifier("diagnostics.wakeWord.toggle")
+                if wakeWord.enabled {
+                    Button("Выключить") { wakeWord.setEnabled(false) }
+                        .font(.caption)
+                        .accessibilityIdentifier("diagnostics.wakeWord.disable")
+                }
+            }
+            Text(wakeWord.diagnostics.reportText + "\nПоследняя активация: \(wakeWord.lastActivation)")
+                .font(.system(size: 11, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .accessibilityIdentifier("diagnostics.wakeWord.report")
+        }
+        .padding(8)
+        .background(.black.opacity(0.15))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
 
     /// The pinned header: the +ONE top bar and, on the music screen, the search
     /// field. It is attached to the top safe area so the keyboard can never push

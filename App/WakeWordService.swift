@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 #if canImport(Speech)
 import Speech
@@ -230,6 +231,162 @@ struct WakeWordEchoGuard {
     }
 }
 
+// MARK: - Per-mechanism diagnostic model
+
+/// The mechanisms considered for a local "Плюсик, ..." wake phrase. Each is
+/// reported honestly: nothing is claimed to be proven until it is measured on
+/// the physical iPad.
+enum WakeWordMechanism: String, CaseIterable, Equatable {
+    case speechAnalyzer = "Apple SpeechAnalyzer / DictationTranscriber"
+    case onDeviceSpeech = "SFSpeechRecognizer (on-device)"
+    case sherpaOnnx = "Sherpa-ONNX (KWS/streaming)"
+
+    var summary: String {
+        switch self {
+        case .speechAnalyzer:
+            return "iPadOS 26; ловит имя из потока речи. Русская локаль не подтверждена документацией."
+        case .onDeviceSpeech:
+            return "iPadOS 17+; локальная расшифровка с requiresOnDeviceRecognition. Не доказано для многочасовой работы."
+        case .sherpaOnnx:
+            return "Своя модель на устройстве. Готовых русских KWS-моделей нет (только CN/EN) — нужно обучение."
+        }
+    }
+}
+
+/// One mechanism's honest state in the technical panel. The wording never
+/// promises that the wake word works: only a physical measurement can.
+struct WakeWordMechanismStatus: Equatable {
+    var mechanism: WakeWordMechanism
+    var state: WakeWordAvailabilityState
+
+    var label: String {
+        "\(mechanism.rawValue): \(Self.stateText(state))"
+    }
+
+    static func stateText(_ state: WakeWordAvailabilityState) -> String {
+        switch state {
+        case .available: return "доступно (не подтверждено на устройстве)"
+        case .checking: return "проверяется…"
+        case .notChecked: return "не проверено"
+        case .unsupportedOS: return "недоступно на этой версии iPadOS"
+        case .unsupportedLocale: return "нет русской локали"
+        case .assetMissing: return "русский ресурс не установлен"
+        case .failed: return "ошибка проверки"
+        }
+    }
+}
+
+/// The whole diagnostic picture shown in the technical panel. It is a pure
+/// value type so the wording is unit-tested, and it never asserts that any
+/// mechanism is proven: physical evidence is the only source of that claim.
+struct WakeWordDiagnostics: Equatable {
+    var primary: WakeWordAvailability = WakeWordAvailability()
+    /// True only after a real measurement on the physical iPad. Until then the
+    /// panel keeps an explicit "not yet validated on the device" line.
+    var validatedOnDevice = false
+    var note = ""
+
+    var mechanisms: [WakeWordMechanismStatus] {
+        WakeWordMechanism.allCases.map { mechanism in
+            switch mechanism {
+            case .speechAnalyzer:
+                let state: WakeWordAvailabilityState = primary.apiAvailable
+                    ? primary.state : .unsupportedOS
+                return WakeWordMechanismStatus(mechanism: mechanism, state: state)
+            case .onDeviceSpeech:
+                // On-device SFSpeechRecognizer exists from iPadOS 17, so the API
+                // is available; whether it serves Russian locally is unverified.
+                return WakeWordMechanismStatus(mechanism: mechanism, state: .available)
+            case .sherpaOnnx:
+                // No Russian KWS model ships with the project.
+                return WakeWordMechanismStatus(mechanism: mechanism, state: .unsupportedLocale)
+            }
+        }
+    }
+
+    var statusLine: String {
+        validatedOnDevice
+            ? "Локальная активация по имени проверена на этом iPad"
+            : "Локальная активация по имени НЕ подтверждена на устройстве"
+    }
+
+    var reportText: String {
+        var lines = [primary.panelText, statusLine]
+        if !note.isEmpty { lines.append("Заметка: \(note)") }
+        lines.append(contentsOf: mechanisms.map { "  • \($0.label)" })
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// An opt-in, observable holder for the local wake-word diagnostics. It is OFF
+/// by default: the feature is only ever offered after the asynchronous probe
+/// reports a usable Russian locale, and it is disabled again in one action.
+/// Nothing here starts audio by itself; the capture stays with the accepted
+/// path, which the coordinator owns.
+@MainActor
+final class WakeWordDiagnosticStore: ObservableObject {
+    @Published private(set) var diagnostics = WakeWordDiagnostics()
+    @Published private(set) var enabled = false
+    @Published private(set) var lastActivation = "—"
+
+    private let service: WakeWordListening
+    private var observeTask: Task<Void, Never>?
+
+    init(service: WakeWordListening) {
+        self.service = service
+        self.diagnostics.primary = service.availability
+        service.onAvailabilityChange = { [weak self] availability in
+            Task { @MainActor in self?.apply(availability: availability) }
+        }
+        service.onActivation = { [weak self] activation in
+            Task { @MainActor in self?.lastActivation = activation.label }
+        }
+    }
+
+    /// Re-runs the asynchronous probe and republishes the honest result. The
+    /// previous result is never carried over as a claim.
+    func refresh() async {
+        observeTask?.cancel()
+        await service.refreshAvailability()
+        apply(availability: service.availability)
+    }
+
+    /// Turns the local name wait on or off. Enabling is refused unless the probe
+    /// reported a usable Russian locale; disabling stops and releases at once.
+    func setEnabled(_ value: Bool) {
+        guard value != enabled else { return }
+        if value {
+            guard service.availability.isUsable else {
+                diagnostics.note = "нельзя включить: русская локаль недоступна"
+                return
+            }
+            enabled = true
+            diagnostics.note = "включено: слушаю только имя (этап 1, только на переднем плане)"
+            service.start()
+        } else {
+            enabled = false
+            diagnostics.note = "выключено"
+            service.stop()
+        }
+    }
+
+    private func apply(availability: WakeWordAvailability) {
+        diagnostics.primary = availability
+    }
+
+    /// The service used by the app. In the simulator mock mode the deterministic
+    /// mock is used; otherwise the real local service, whose asynchronous probe
+    /// reports honestly whether the Russian locale is actually usable.
+    static func makeService() -> WakeWordListening {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--voice-mock") {
+            return MockWakeWordService()
+        }
+        #endif
+        return SpeechAnalyzerWakeWordService()
+    }
+}
+
 /// The swappable local wake-word seam. The real implementation is guarded by
 /// `@available(iOS 26, *)`; the mock is used everywhere else.
 @MainActor
@@ -324,6 +481,12 @@ enum WakeWordProbe {
             return (hasInstalled ? .available : (hasSupported ? .assetMissing : .unsupportedLocale),
                     hasSupported, hasInstalled)
         case .speech:
+            // `isAvailable` is a hardware/model capability check; without it a
+            // device that cannot run this model would look like a missing
+            // locale. It is a synchronous Bool (Apple docs).
+            guard SpeechTranscriber.isAvailable else {
+                return (.unsupportedOS, false, false)
+            }
             let supported = await SpeechTranscriber.supportedLocales
             let installed = await SpeechTranscriber.installedLocales
             let hasSupported = supported.contains { $0.identifier.hasPrefix("ru") }
