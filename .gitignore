@@ -24,3 +24,6 @@ private/
 Thumbs.db
 # Model bench results stay local; only the harness is versioned
 bench/results/
+# Public-snapshot tooling output differs per machine
+SNAPSHOT_MANIFEST.json
+.plusone-snapshot-marker
