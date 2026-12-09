@@ -54,6 +54,7 @@ status=0
     -sdk iphonesimulator \
     -destination "platform=iOS Simulator,id=$udid" \
     -derivedDataPath "$PWD/DerivedData" \
+    ONLY_ACTIVE_ARCH=YES \
     -parallel-testing-enabled NO \
     -resultBundlePath "$out/PlusOne.xcresult" \
     2>&1 | tee "$out/xcodebuild.log" || status=$?

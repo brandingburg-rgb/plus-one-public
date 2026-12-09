@@ -712,7 +712,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6 · поиск",
+            "+ONE v10.6.1 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -7105,6 +7105,7 @@ struct ContentView: View, MusicCommandHandling {
                             cornerRadius: 14
                         )
                     )
+                    .contentShape(Rectangle())
                 }
 
                 .buttonStyle(.plain)
@@ -7119,7 +7120,7 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6")
+            Text("+ONE / WebKit v10.6.1")
 
                 .font(.headline.italic())
 
@@ -7417,7 +7418,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6 · воспроизведение",
+            "+ONE v10.6.1 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",

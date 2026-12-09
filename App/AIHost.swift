@@ -149,7 +149,10 @@ final class AIHost {
             }
             generation &+= 1
             let token = generation
-            let request = AIRequest.host(phrase, context: context, allowedActions: allowed)
+            var request = AIRequest.host(phrase, context: context, allowedActions: allowed)
+            if allowed.contains(.musicSelection) && !allowed.contains(.playQuery) {
+                request.maxCompletionTokens = 512
+            }
             do {
                 let response = try await callWithTimeout(request, token: token)
                 // A newer request or a cancel superseded this result. Drop it and

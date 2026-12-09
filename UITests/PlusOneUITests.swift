@@ -92,7 +92,9 @@ final class PlusOneUITests: XCTestCase {
     func testKaraokeVerticalScrollKeepsLineIdentityAcrossChanges() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["Тестовый трек A"].waitForExistence(timeout: 8))
-        app.buttons["tab.karaoke"].tap()
+        // The button extends across its entire highlighted area, including
+        // space away from the icon and label.
+        app.buttons["tab.karaoke"].coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)).tap()
         let active = app.descendants(matching: .any).matching(identifier: "karaoke.activeLine").firstMatch
         XCTAssertTrue(active.waitForExistence(timeout: 5))
         XCTAssertEqual(active.label, "Строка A1")

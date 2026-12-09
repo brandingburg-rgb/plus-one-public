@@ -1235,7 +1235,9 @@ final class VoiceSessionCoordinator: ObservableObject {
                 self.mark("actionConfirmedMs")
                 if startsMusic {
                     self.confirmedMusic = router.observePlayback()
-                    if !self.diagnostics.ducking.hasPrefix("duckingMode=ducking") { await self.quietMusic() }
+                    if !self.silentSuccess && !self.diagnostics.ducking.hasPrefix("duckingMode=ducking") {
+                        await self.quietMusic()
+                    }
                 }
                 guard self.sessionID == id else { return }
                 if self.silentSuccess {

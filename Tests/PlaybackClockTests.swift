@@ -363,22 +363,24 @@ final class MusicQueueTests: XCTestCase {
 
     @MainActor
     func testAutomaticSearchReportsEmptyAndJavaScriptFailuresSeparately() async throws {
-        let empty = CatalogSearch(timeout: 5)
+        let empty = CatalogSearch()
+        empty.web.frame = CGRect(x: 0, y: 0, width: 900, height: 500)
         empty.run("fixture", origin: .automatic) { web, url in
             web.loadHTMLString("<h1>Ничего не нашли</h1>", baseURL: url)
         }
         // The web content process can be slow to launch on a cold CI runner, so
         // allow a generous window before declaring the search still in progress.
-        for _ in 0..<200 where empty.isBusy { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<400 where empty.isBusy { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(empty.automaticReport.stage, "empty")
         XCTAssertNil(empty.automaticReport.failure)
         XCTAssertEqual(empty.state, .idle)
 
-        let broken = CatalogSearch(timeout: 5, probeScript: "throw new Error('fixture')")
+        let broken = CatalogSearch(probeScript: "throw new Error('fixture')")
+        broken.web.frame = CGRect(x: 0, y: 0, width: 900, height: 500)
         broken.run("fixture", origin: .automatic) { web, url in
             web.loadHTMLString("<h1>Loading</h1>", baseURL: url)
         }
-        for _ in 0..<200 where broken.isBusy { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<400 where broken.isBusy { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(broken.automaticReport.failure, .javascript)
         XCTAssertNotNil(broken.automaticReport.code)
         XCTAssertEqual(broken.state, .idle)

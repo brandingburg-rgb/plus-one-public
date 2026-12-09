@@ -401,8 +401,8 @@ final class RouterAIProvider: AIProvider {
         guard messages.allSatisfy({ $0["content"]?.contains(key) != true }) else {
             throw AIProviderError.contentFiltered
         }
-        let outputLimit = request.allowedActions.contains(.musicSelection) && request.maxCompletionTokens == 256
-            ? 512 : max(16, min(request.maxCompletionTokens, 256))
+        let ceiling = request.allowedActions.contains(.musicSelection) ? 512 : 256
+        let outputLimit = max(16, min(request.maxCompletionTokens, ceiling))
         let payload: [String: Any] = [
             "model": model, "messages": messages, "max_tokens": outputLimit, "stream": false
         ]
