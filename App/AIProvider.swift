@@ -12,7 +12,7 @@ import Security
 
 /// The bounded, explicit set of actions a model may ever ask for. Anything
 /// outside this list is rejected by `ActionValidator` before execution.
-enum AIActionKind: String, CaseIterable {
+enum AIActionKind: String, CaseIterable, Decodable {
     case startMusic
     case playQuery
     case queueQuery
@@ -322,9 +322,10 @@ final class RouterAIProvider: AIProvider {
             messages.append(["role": turn.role == .person ? "user" : "assistant", "content": String(turn.text.prefix(400))])
         }
         messages.append(["role": "user", "content": String(request.phrase.prefix(600))])
-        let body = try JSONSerialization.data(withJSONObject: [
+        let payload: [String: Any] = [
             "model": model, "messages": messages, "max_tokens": max(16, min(request.maxCompletionTokens, 256)), "stream": false
-        ])
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
         var usage: AIUsage?
         var successful = false
         defer { onExchange?(usage, successful) }
