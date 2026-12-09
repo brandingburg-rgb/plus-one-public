@@ -500,7 +500,8 @@ final class VoiceSessionCoordinator: ObservableObject {
                         try? await Task.sleep(for: .seconds(delay))
                         guard !Task.isCancelled, let self, self.wakeOwner == owner else { return }
                         self.clearConversation()
-                        self.partyCapture = .wakeReady
+                        self.suspendWake()
+                        self.scheduleWake()
                     }
                 } else {
                     self.clearConversation()
@@ -523,8 +524,9 @@ final class VoiceSessionCoordinator: ObservableObject {
         let value = VoiceIntentParser.normalize(phrase)
         let local = VoiceIntentParser.parse(phrase)
         if local != .unknown && local != .greeting { return true }
-        return ["а ", "нет ", "давай ", "что ", "как ", "почему ", "зачем ", "кто ", "когда ",
-                "расскажи ", "поставь ", "включи ", "объясни "].contains(where: value.hasPrefix)
+        return ["а теперь ", "а поставь ", "а включи ", "а что ", "нет не эту", "давай ", "что ", "как ",
+                "почему ", "зачем ", "кто ", "когда ", "расскажи ", "поставь ", "включи ",
+                "объясни "].contains(where: value.hasPrefix)
     }
 
     private func handleWakeSegment(_ text: String) {
@@ -540,8 +542,9 @@ final class VoiceSessionCoordinator: ObservableObject {
                 wakeDeadline = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(5))
                     guard !Task.isCancelled, let self, self.wakeOwner == owner else { return }
-                    self.partyCapture = .wakeReady
                     self.clearConversation()
+                    self.suspendWake()
+                    self.scheduleWake()
                 }
                 return
             }

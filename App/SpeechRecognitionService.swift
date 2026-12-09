@@ -214,7 +214,7 @@ final class SpeechRecognitionService: SpeechRecognizing {
             let pipeline = try await LocalWakeTranscription.make(module: module)
             guard wakeID == id, !Task.isCancelled else { pipeline.stop(); throw CancellationError() }
             wakePipeline = pipeline
-            pipeline.run(result: { [weak self] text, final in
+            try await pipeline.run(result: { [weak self] text, final in
                 guard self?.wakeID == id else { return }
                 result(text, final)
             }, failure: { [weak self] in
@@ -222,6 +222,7 @@ final class SpeechRecognitionService: SpeechRecognizing {
                 self?.stopWake()
                 failure()
             })
+            guard wakeID == id, !Task.isCancelled else { pipeline.stop(); throw CancellationError() }
             let input = audioEngine.inputNode
             let hardware = input.outputFormat(forBus: 0)
             guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw SpeechRecognitionError.audioEngine }
@@ -380,7 +381,6 @@ private final class LocalWakeTranscription {
     private let format: AVAudioFormat
     private let stream = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(24))
     private let consume: (@escaping (String, Bool) -> Void) async throws -> Void
-    private var analysis: Task<Void, Never>?
     private var results: Task<Void, Never>?
 
     private init(analyzer: SpeechAnalyzer, format: AVAudioFormat,
@@ -428,13 +428,9 @@ private final class LocalWakeTranscription {
         try WakePCMSink(hardware: hardware, format: format, output: stream.continuation)
     }
 
-    func run(result: @escaping (String, Bool) -> Void, failure: @escaping () -> Void) {
-        let analyzer = self.analyzer
-        let input = stream.stream
-        analysis = Task {
-            do { try await analyzer.start(inputSequence: input) }
-            catch { if !Task.isCancelled { failure() } }
-        }
+    func run(result: @escaping (String, Bool) -> Void, failure: @escaping @MainActor () -> Void) async throws {
+        try await analyzer.start(inputSequence: stream.stream)
+        try Task.checkCancellation()
         let consume = self.consume
         results = Task {
             do { try await consume(result) } catch {}
@@ -448,7 +444,6 @@ private final class LocalWakeTranscription {
     }
 
     func stop() {
-        analysis?.cancel()
         results?.cancel()
         stream.continuation.onTermination = nil
         stream.continuation.finish()

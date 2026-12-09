@@ -548,6 +548,40 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(system.session.endReasons, ["music-stopped"])
     }
 
+    func testPartyRequiresCaptureStartupAndIgnoresBackgroundAndPartialResults() async {
+        let system = makeSystem(phrases: [""])
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        XCTAssertEqual(system.coordinator.partyCapture, .wakeStarting)
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        XCTAssertTrue(system.speech.wakeRunning)
+        system.speech.emitWake("Плюсик, следующая песня", final: false)
+        system.speech.emitWake("Мы обсуждали следующую песню", final: true)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.speech.emitWake("Плюсик.", final: true)
+        XCTAssertEqual(system.coordinator.partyCapture, .followUp)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.speech.emitWake("следующая песня", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.router.commands.filter { if case .next = $0 { return true }; return false }.count, 1)
+        XCTAssertFalse(system.speech.wakeRunning)
+        system.coordinator.setParty(enabled: true, foreground: false, module: .dictation)
+        XCTAssertFalse(system.speech.wakeRunning)
+        XCTAssertEqual(system.coordinator.partyCapture, .suspended)
+    }
+
+    func testFailedWakeStartupLeavesManualVoiceAvailable() async {
+        let system = makeSystem(phrases: [""])
+        system.speech.wakeError = .audioEngine
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        await waitUntil { system.coordinator.partyCapture == .failed }
+        XCTAssertFalse(system.speech.wakeRunning)
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        XCTAssertTrue(system.speech.isRunning)
+        system.coordinator.setParty(enabled: false, foreground: true, module: .dictation)
+        XCTAssertFalse(system.speech.isRunning)
+    }
+
     func testPersistentSessionRespectsFailedPreparationAndInterruptions() async {
         let system = makeSystem(phrases: ["что сейчас играет"])
         system.session.preparationError = .captureRouteMismatch

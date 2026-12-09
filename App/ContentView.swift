@@ -7423,7 +7423,8 @@ struct ContentView: View, MusicCommandHandling {
                     set: { if $0 { showPartyConsent = true } else { wakeWord.setEnabled(false) } }))
                     .toggleStyle(.switch)
                     .font(.caption)
-                    .disabled(!wakeWord.diagnostics.primary.isUsable && !wakeWord.enabled)
+                    .disabled(!wakeWord.enabled &&
+                              (!wakeWord.diagnostics.primary.isUsable || !persistentAudioSession || !experimentalMusicDucking))
                     .accessibilityIdentifier("diagnostics.wakeWord.toggle")
                 if wakeWord.enabled {
                     Button("Выключить") { wakeWord.setEnabled(false) }
@@ -7692,9 +7693,17 @@ struct ContentView: View, MusicCommandHandling {
             voice.setParty(enabled: enabled, foreground: scenePhase == .active, module: wakeWord.diagnostics.primary.module)
         }
         .onChange(of: experimentalMusicDucking) { _, _ in
+            if !experimentalMusicDucking {
+                voice.setParty(enabled: false, foreground: scenePhase == .active, module: .none)
+                wakeWord.setEnabled(false)
+            }
             voice.endMusicAudio(reason: "ducking-mode-changed")
         }
         .onChange(of: persistentAudioSession) { _, _ in
+            if !persistentAudioSession {
+                voice.setParty(enabled: false, foreground: scenePhase == .active, module: .none)
+                wakeWord.setEnabled(false)
+            }
             voice.endMusicAudio(reason: "audio-strategy-changed")
         }
 

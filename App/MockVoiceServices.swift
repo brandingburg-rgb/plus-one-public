@@ -9,6 +9,24 @@ import Foundation
 
 @MainActor
 final class MockSpeechRecognitionService: SpeechRecognizing {
+    var wakeError: SpeechRecognitionError?
+    private(set) var wakeRunning = false
+    private var wakeResult: ((String, Bool) -> Void)?
+
+    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+                   failure: @escaping () -> Void) async throws {
+        if let wakeError { throw wakeError }
+        guard !isRunning else { throw SpeechRecognitionError.audioEngine }
+        wakeRunning = true
+        wakeResult = result
+    }
+
+    func stopWake() {
+        wakeRunning = false
+        wakeResult = nil
+    }
+
+    func emitWake(_ text: String, final: Bool) { wakeResult?(text, final) }
 
     /// Phrases delivered in order; the last one repeats.
     private let phrases: [String]
