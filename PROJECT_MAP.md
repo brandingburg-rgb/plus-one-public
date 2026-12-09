@@ -1,5 +1,7 @@
 # +ONE — карта проекта
 
+- v10.6.1: `App/VoiceSessionCoordinator.swift` — предварительный голосовой ход и окно, `App/AIProvider.swift` — схема `MusicSelection` и лимиты RouterAI, `App/ContentView.swift` — подтверждение каталога и «Далее», `App/SpeechSynthesisService.swift` — системные голоса. [Спецификация](docs/VOICE_INTERACTION_SPEC.md) · [Отчёт](docs/V10_6_1_REPORT.md)
+
 - Stage C: `App/AIProvider.swift` — RouterAI, Keychain и учёт. `App/AIHost.swift` — отменяемый запрос и проверка плана. `App/SpeechRecognitionService.swift` — общий PCM-вход ручного режима и локального ожидания имени. [Отчёт](docs/V10_6_STAGE_C_REPORT.md)
 
 Краткая навигация. Подробности — в указанных документах; всю историю не загружай.

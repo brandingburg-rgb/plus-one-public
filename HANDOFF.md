@@ -1,5 +1,11 @@
 # Передача +ONE
 
+## v10.6.1
+
+Рабочая ветка `feature/v10.6.1-natural-interaction-security` в `brandingburg-rgb/plus-one-public`, код `215bc3a`. Рабочая опора — физически принятый Stage C, `v10.6-stageC-recovery-point` на коммите сборки `b80d213`. Приоритет — реакции на имя, пять реплик подряд, подтверждение темы в «Далее» и аудио на iPad и A2DP.
+
+Один аудиодвижок и прежняя категория. Промежуточное распознавание владеет одним lease и не исполняет действия. Каталог подтверждает кандидатов темы, а `SmartFlow` соблюдает ручной приоритет. Новые настройки выключаются и меняются без сброса авторизации. Для повторения проверок нужны `node --test Tests/*.mjs`, `node bench/snapshot-check.mjs`, на macOS `bash scripts/test-ipad.sh`; для Windows пользуйся `scripts/package-ipad.ps1` с ZIP Release. [Карта проекта](PROJECT_MAP.md) · [Отчёт](docs/V10_6_1_REPORT.md) · [Приёмка](docs/V10_6_1_IPAD_RETEST.md)
+
 ## Stage C
 
 Публичный `brandingburg-rgb/plus-one-public`, ветка `feature/v10.6-live-ai-host`. Stage B восстанавливается с `v10.6-stageB-recovery-point` на `c39b3f5`. Приватный архив хранится отдельно. Следующая проверка — RouterAI с ключом владельца и физическое распознавание имени на iPad. [Отчёт](docs/V10_6_STAGE_C_REPORT.md) · [Чек-лист](docs/V10_6_STAGE_C_IPAD_RETEST.md)
