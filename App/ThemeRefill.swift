@@ -30,6 +30,10 @@ struct ThemeRefill {
             (searched.count < 10 && artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) })
     }
 
+    mutating func useOnlyArtist(_ artist: String) {
+        artists = MusicSelection.safe(artist, limit: 80) ? [artist] : []
+    }
+
     mutating func remember(_ tracks: [CatalogTrack], favorites: Set<String>) {
         let known = Set(artists.map(VoiceIntentParser.normalize))
         var queued = known

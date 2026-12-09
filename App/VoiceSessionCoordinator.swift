@@ -530,7 +530,11 @@ final class VoiceSessionCoordinator: ObservableObject {
                 try await self.speech.startWake(module: self.wakeModule, result: { [weak self] text, final in
                     guard let self, self.wakeOwner == owner else { return }
                     if self.partyCapture == .wakeStarting {
-                        if text.count <= 600 && WakeWordGate.addressedCommand(text) != nil { firstAddress = (text, final) }
+                        if text.count <= 600 && WakeWordGate.addressedCommand(text) != nil {
+                            firstAddress = (text, final)
+                        } else if final {
+                            firstAddress = nil
+                        }
                         return
                     }
                     guard self.partyCapture == .wakeReady || self.partyCapture == .followUp else { return }
@@ -1366,7 +1370,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         release(allowResume: true, reason: "silent-success")
         recognizedText = ""
         state = .idle
-        if partyEnabled && !conversation.isEmpty && voiceTurns < 8 &&
+        if partyEnabled && conversation.turns.contains(where: { $0.role == .plusik }) && voiceTurns < 8 &&
             ProcessInfo.processInfo.systemUptime < conversationDeadline {
             awaitingContinuation = true
         } else {

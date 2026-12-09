@@ -59,6 +59,10 @@ final class EntertainmentTests: XCTestCase {
         XCTAssertEqual(refill.next()?.text, "Example, The Band")
         XCTAssertEqual(refill.next()?.text, "Баста")
         XCTAssertFalse(refill.hasWork)
+        var specific = ThemeRefill()
+        specific.useOnlyArtist("Гость")
+        XCTAssertEqual(specific.next()?.text, "Гость")
+        XCTAssertFalse(specific.hasWork)
     }
 
     func testBackupStrictSchemaAndAppFolderBoundary() async throws {

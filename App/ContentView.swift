@@ -6103,6 +6103,8 @@ struct ContentView: View, MusicCommandHandling {
             if test.isPlaying, let song = test.snapshot?.songKey,
                test.generation != before?.generation || song != before?.song { return .confirmed }
             if flow.state == .exhausted, queueNavigation.pending == nil { return .failed }
+            if (flowReason == "theme-refill-no-match" || flowReason == "theme-exhausted"),
+               flow.intent == nil, queueNavigation.pending == nil { return .failed }
             return .pending
         case .like:
             return currentPreference == .liked ? .confirmed : .failed
@@ -6192,7 +6194,11 @@ struct ContentView: View, MusicCommandHandling {
             autoReserve = oldReserve
         } else {
             themeRefill = ThemeRefill()
-            themeRefill.remember(confirmed, favorites: preferences.favoriteArtists)
+            if selection.kind == .artist && confirmed.allSatisfy({ $0.matchesArtist(selection.label) }) {
+                themeRefill.useOnlyArtist(selection.label)
+            } else {
+                themeRefill.remember(confirmed, favorites: preferences.favoriteArtists)
+            }
             let used = Set(excludedReferences.map(\.trackID))
             themeRefill.verifiedBacklog = Array(confirmed.filter { !used.contains($0.trackID) }.prefix(40))
             flow.succeed()
@@ -6253,7 +6259,9 @@ struct ContentView: View, MusicCommandHandling {
                 if added > 0 {
                     let used = Set(excludedReferences.map(\.trackID))
                     themeRefill.verifiedBacklog = Array(accepted.filter { !used.contains($0.trackID) }.prefix(40))
-                    themeRefill.remember(accepted, favorites: preferences.favoriteArtists)
+                    if case .candidate = query, activeMusicTheme?.kind != .artist {
+                        themeRefill.remember(accepted, favorites: preferences.favoriteArtists)
+                    }
                     flow.succeed()
                     flowReason = "theme-refilled"
                     finishFlowIfReady()
@@ -6695,7 +6703,7 @@ struct ContentView: View, MusicCommandHandling {
                 .font(.headline)
                 .foregroundStyle(amber)
 
-            Text(voice.state.label)
+            Text(voice.state.isBusy || !wakeWord.enabled ? voice.state.label : voice.partyCapture.label)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("voice.state")
