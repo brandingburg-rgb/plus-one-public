@@ -26,6 +26,9 @@ final class SpeechSynthesisService: NSObject, SpeechSynthesizing, AVSpeechSynthe
     private let preferredLanguage: String
     private(set) var voice: AVSpeechSynthesisVoice?
     private var activeUtterance: ObjectIdentifier?
+    static let voiceKey = "plusone.voice.identifier"
+    static let rateKey = "plusone.voice.rate"
+    static let pitchKey = "plusone.voice.pitch"
 
     var onStart: (() -> Void)?
     var onFinish: (() -> Void)?
@@ -73,20 +76,41 @@ final class SpeechSynthesisService: NSObject, SpeechSynthesizing, AVSpeechSynthe
             }
         }
         let exact = candidates.filter { $0.language.caseInsensitiveCompare(language) == .orderedSame }
-        return (exact.isEmpty ? candidates : exact)
+        let preferred = candidates.filter { $0.gender == .male && $0.quality != .default }
+        let pool = preferred.isEmpty ? (exact.isEmpty ? candidates : exact) : preferred
+        return pool
             .sorted { rank($0) > rank($1) }
             .first
+    }
+
+    static var russianVoices: [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices().filter { $0.language.lowercased().hasPrefix("ru") }
+            .sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+    }
+
+    static func voiceLabel(_ voice: AVSpeechSynthesisVoice) -> String {
+        let gender = voice.gender == .male ? "мужской" : (voice.gender == .female ? "женский" : "пол не указан")
+        let quality = voice.quality == .premium ? "Premium" : (voice.quality == .enhanced ? "Enhanced" : "стандартный")
+        return "\(voice.name) · \(voice.language) · \(gender) · \(quality)"
+    }
+
+    static func chosenVoice(_ identifier: String, language: String) -> AVSpeechSynthesisVoice? {
+        russianVoices.first { $0.identifier == identifier } ?? bestVoice(for: language)
     }
 
     func speak(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { onFailure?("empty-text"); return }
+        let defaults = UserDefaults.standard
+        voice = Self.chosenVoice(defaults.string(forKey: Self.voiceKey) ?? "", language: preferredLanguage)
         guard let voice else { onFailure?("russian-voice-unavailable"); return }
         stop()
         let utterance = AVSpeechUtterance(string: trimmed)
         utterance.voice = voice
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        utterance.pitchMultiplier = 1.0
+        let rate = defaults.object(forKey: Self.rateKey) == nil ? 1 : min(1.2, max(0.85, defaults.double(forKey: Self.rateKey)))
+        let pitch = defaults.object(forKey: Self.pitchKey) == nil ? 1 : min(1.15, max(0.9, defaults.double(forKey: Self.pitchKey)))
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * Float(rate)
+        utterance.pitchMultiplier = Float(pitch)
         utterance.volume = 1.0
         activeUtterance = ObjectIdentifier(utterance)
         synthesizer.speak(utterance)

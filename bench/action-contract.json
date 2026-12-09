@@ -5,6 +5,7 @@
     "startMusic",
     "playQuery",
     "queueQuery",
+    "musicSelection",
     "next",
     "previous",
     "pause",

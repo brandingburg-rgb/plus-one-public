@@ -873,18 +873,19 @@ final class CatalogSearch: NSObject, ObservableObject, WKNavigationDelegate {
         web.navigationDelegate = self
     }
 
+    @discardableResult
     func run(
         _ query: String,
         origin: SearchOrigin = .manual,
         onResults: (([CatalogTrack]) -> Void)? = nil,
         onFailure: (() -> Void)? = nil,
         load: ((WKWebView, URL) -> WKNavigation?)? = nil
-    ) {
-        if origin == .automatic && isBusy { return }
+    ) -> UUID? {
+        if origin == .automatic && isBusy { return nil }
         if let previous = request { cancel(previous) }
         guard let url = YandexTrackReference.searchURL(query) else {
             if origin == .manual { reset() } else { onFailure?() }
-            return
+            return nil
         }
         var progress = CatalogSearchReport(stage: "loading", address: Self.safeAddress(url), origin: origin)
         if origin == .manual { state = .loading }
@@ -895,7 +896,7 @@ final class CatalogSearch: NSObject, ObservableObject, WKNavigationDelegate {
             progress.failure = .network
             publish(progress)
             if origin == .manual { state = .failed(.network) } else { onFailure?() }
-            return
+            return nil
         }
         let active = Request(navigation: navigation, origin: origin, onResults: onResults, onFailure: onFailure)
         request = active
@@ -904,6 +905,12 @@ final class CatalogSearch: NSObject, ObservableObject, WKNavigationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
             self?.expire(active.id)
         }
+        return active.id
+    }
+
+    func cancelAutomatic(ownedBy id: UUID) {
+        guard request?.id == id else { return }
+        cancelAutomatic()
     }
 
     func reset() {
@@ -939,6 +946,13 @@ final class CatalogSearch: NSObject, ObservableObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         startProbing(navigation)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigation: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let allowed = navigation.targetFrame?.isMainFrame == false ||
+            OneMusicLoginTest.permitsMusicNavigation(navigation.request.url)
+        decisionHandler(allowed ? .allow : .cancel)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -3124,6 +3138,16 @@ final class OneMusicLoginTest:
 
     // MARK: - Navigation
 
+    nonisolated static func permitsMusicNavigation(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if url.absoluteString == "about:blank" { return true }
+        guard url.scheme == "https", url.port == nil || url.port == 443,
+              url.user == nil, url.password == nil, let host = url.host?.lowercased() else { return false }
+        return ["music.yandex.ru", "www.yandex.ru", "yandex.ru", "passport.yandex.ru",
+                "passport.yandex.com", "id.yandex.ru", "oauth.yandex.ru",
+                "login.yandex.ru", "smartcaptcha.yandexcloud.net", "captcha-api.yandex.ru"].contains(host)
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -3138,8 +3162,7 @@ final class OneMusicLoginTest:
 
         let url = navigationAction.request.url
 
-        if url?.scheme == "https" ||
-            url?.absoluteString == "about:blank" {
+        if Self.permitsMusicNavigation(url) {
 
             decisionHandler(.allow)
 
@@ -3157,8 +3180,7 @@ final class OneMusicLoginTest:
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
 
-        if navigationAction.targetFrame == nil,
-           navigationAction.request.url?.scheme == "https" {
+        if navigationAction.targetFrame == nil, Self.permitsMusicNavigation(navigationAction.request.url) {
 
             webView.load(navigationAction.request)
         }
@@ -5108,6 +5130,11 @@ struct ContentView: View, MusicCommandHandling {
     @StateObject private var aiSettings = AISettings()
     @State private var aiKeyDraft = ""
     @State private var showAIKey = false
+    @State private var modelFilter = ""
+    @AppStorage("plusone.voice.followUpSeconds") private var followUpSeconds = 10
+    @AppStorage(SpeechSynthesisService.voiceKey) private var selectedVoice = ""
+    @AppStorage(SpeechSynthesisService.rateKey) private var speechRate = 1.0
+    @AppStorage(SpeechSynthesisService.pitchKey) private var speechPitch = 1.0
     @State private var showPartyConsent = false
     @State private var showModelProbeConsent = false
     @State private var queueEndDecision = "—"
@@ -5116,6 +5143,8 @@ struct ContentView: View, MusicCommandHandling {
     // Smart Music Flow state.
     @State private var flow = SmartFlow()
     @State private var autoReserve: [QueueItem] = []
+    @State private var activeMusicTheme: MusicSelection?
+    @State private var preparingSelection = false
     @State private var flowReason = "not-started"
     @State private var lastConfirmedStart = false
     @State private var stopReason = "none"
@@ -5273,11 +5302,11 @@ struct ContentView: View, MusicCommandHandling {
         openQueueTrack(track)
     }
 
-    private func buildReserve(from candidates: [CatalogTrack]) -> Int {
+    private func buildReserve(from candidates: [CatalogTrack], target: Int = SmartFlow.reserveTarget) -> Int {
         let spoken = CatalogContent.spokenSeries(in: candidates)
         autoReserve.removeAll { spoken.contains($0.track.trackID) }
         pruneExcludedReserve()
-        let queryArtist = flow.queryDetail?.artist
+        let queryArtist = activeMusicTheme == nil ? flow.queryDetail?.artist : nil
         var counts: [CatalogContent: Int] = [:]
         var heuristic = 0
         let music = candidates.filter { candidate in
@@ -5303,7 +5332,7 @@ struct ContentView: View, MusicCommandHandling {
             excluding: excludedReferences,
             recentArtists: playbackLog.recentArtists,
             favoriteArtists: MusicPreferences.shared.favoriteArtists,
-            limit: SmartFlow.reserveTarget - autoReserve.count,
+            limit: target - autoReserve.count,
             queryArtist: queryArtist,
             dislikedIDs: preferences.dislikedIDs
         )
@@ -5356,6 +5385,14 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func discoverReserve() {
+        guard !preparingSelection else { return }
+        if activeMusicTheme != nil {
+            if autoReserve.isEmpty {
+                flowReason = "theme-exhausted"
+                if flow.intent != nil { flow.exhaust() }
+            }
+            return
+        }
         #if DEBUG && targetEnvironment(simulator)
         if OneMusicLoginTest.usesMockPlayback { return }
         #endif
@@ -5604,6 +5641,7 @@ struct ContentView: View, MusicCommandHandling {
             cancelFlowSearch()
             flow.reset()
             autoReserve.removeAll()
+            activeMusicTheme = nil
             failedAutomaticTracks.removeAll()
             flowReason = "stopped"
             stopReason = "stopped"
@@ -5624,7 +5662,9 @@ struct ContentView: View, MusicCommandHandling {
     /// It runs once when the view appears and never re-creates the WebView.
     private func configureVoice() {
         voice.attachAI(aiSettings)
-        wakeWord.onModeChange = { _ in } // Production capture is owned by voice, not the probe.
+        voice.followUpSeconds = [5, 10, 15, 20].contains(followUpSeconds) ? followUpSeconds : 10
+        voice.disableParty = { [self] in self.wakeWord.setEnabled(false) }
+        wakeWord.onModeChange = { _ in } // The coordinator owns production capture.
         test.preparePlaybackAudio = { [self] in
             if self.persistentAudioSession && self.experimentalMusicDucking && self.stopReason != "stopped" {
                 self.voice.prepareMusicAudio()
@@ -5641,6 +5681,12 @@ struct ContentView: View, MusicCommandHandling {
         }
         voiceRouter.onResolve = { [self] query, completion in
             self.resolveCatalogForVoice(query, completion: completion)
+        }
+        voiceRouter.onSelection = { [self] selection, stillCurrent in
+            await self.prepareVoiceSelection(selection, stillCurrent: stillCurrent)
+        }
+        voiceRouter.onArtistSelection = { [self] label, tracks in
+            self.installVoiceSelection(MusicSelection(kind: .artist, label: label, candidates: []), confirmed: tracks)
         }
         voiceRouter.onBeginTurnDuck = { [self] turn in await self.beginMusicDucking(turn) }
         voiceRouter.onEndTurnDuck = { [self] turn, allowResume, reason, continuity in
@@ -5685,7 +5731,10 @@ struct ContentView: View, MusicCommandHandling {
         duckingLease = lease
         let initial = await test.ducking("begin", lease: lease)
         guard duckingTurn == turn else { return "stale" }
-        if let initial { voice.noteDucking(turn: turn, initial.description) }
+        if let initial {
+            voice.noteDucking(turn: turn, initial.description)
+            if initial.status == "fading-down" || initial.status == "ducked" { voice.noteDuckingMilestone(turn: turn, "duckStartedMs") }
+        }
         var report = initial
         if initial?.status == "fading-down" {
             try? await Task.sleep(for: .milliseconds(340))
@@ -5739,6 +5788,7 @@ struct ContentView: View, MusicCommandHandling {
                 try? await Task.sleep(for: .milliseconds(550))
                 let result = await test.ducking("report", lease: lease)
                 voice.noteDucking(turn: turn, "volumeRestoreResult=\(result?.status ?? "document-changed") \(result?.description ?? "")")
+                if result?.status == "restored" { voice.noteDuckingMilestone(turn: turn, "volumeRestoredMs") }
                 if let sample = await test.voiceMediaCheckpoint() {
                     voice.noteDucking(turn: turn, "after-fade-up lease=\(lease) \(sample.text)")
                 }
@@ -6029,10 +6079,53 @@ struct ContentView: View, MusicCommandHandling {
         guard !search.isBusy else { finish(.failed); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 18.5) { finish(.failed) }
         search.run(query, origin: .automatic, onResults: { items in
-            finish(VoiceIntentParser.catalogMatch(query: query, in: items))
+            finish(VoiceIntentParser.voicedCatalogMatch(query: query, in: items))
         }, onFailure: {
             finish(.failed)
         })
+    }
+
+    private func prepareVoiceSelection(_ selection: MusicSelection, stillCurrent: @escaping () -> Bool) async -> Int {
+        guard selection.valid, stillCurrent(), !search.busy, !preparingSelection else { return 0 }
+        cancelFlowSearch()
+        preparingSelection = true
+        defer { preparingSelection = false }
+        var confirmed: [CatalogTrack] = []
+        for candidate in selection.candidates {
+            guard stillCurrent(), !Task.isCancelled, !search.isBusy else { return 0 }
+            let tracks = await withCheckedContinuation { (continuation: CheckedContinuation<[CatalogTrack], Never>) in
+                var pending = true
+                let complete: ([CatalogTrack]) -> Void = { tracks in
+                    guard pending else { return }
+                    pending = false
+                    continuation.resume(returning: tracks)
+                }
+                let requestID = search.run(candidate.query, origin: .automatic, onResults: complete, onFailure: { complete([]) })
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                    guard pending else { return }
+                    if let requestID { self.search.cancelAutomatic(ownedBy: requestID) }
+                    complete([])
+                }
+            }
+            let exact = tracks.filter { candidate.matches($0) }
+            let identities = Set(exact.map(\.trackID))
+            if identities.count == 1, let track = exact.first { confirmed.append(track) }
+        }
+        guard stillCurrent(), !Task.isCancelled, !confirmed.isEmpty else { return 0 }
+        return installVoiceSelection(selection, confirmed: confirmed)
+    }
+
+    private func installVoiceSelection(_ selection: MusicSelection, confirmed: [CatalogTrack]) -> Int {
+        let oldTheme = activeMusicTheme
+        let oldReserve = autoReserve
+        activeMusicTheme = selection
+        autoReserve = []
+        let added = buildReserve(from: confirmed, target: 8)
+        if added == 0 {
+            activeMusicTheme = oldTheme
+            autoReserve = oldReserve
+        }
+        return added
     }
 
     // MARK: - Native catalog search
@@ -6222,6 +6315,11 @@ struct ContentView: View, MusicCommandHandling {
 
             Form {
 
+                Section("Сейчас") {
+                    if let song = currentSong { Text("\(song.artist) — \(song.title)") }
+                    else { Text("Воспроизведение не началось") }
+                }
+
                 Section("Очередь +ONE") {
 
                     if musicQueue.tracks.isEmpty {
@@ -6252,6 +6350,20 @@ struct ContentView: View, MusicCommandHandling {
                     }
                 }
 
+                Section("Автоматический резерв") {
+                    if let theme = activeMusicTheme { Text("Тема: " + theme.label) }
+                    if preparingSelection || flow.isDiscovering { ProgressView("Проверяю каталог") }
+                    if autoReserve.isEmpty { Text(activeMusicTheme == nil ? "Резерв пуст" : "Подборка закончилась") }
+                    ForEach(autoReserve, id: \.track) { item in
+                        Button("\(item.artist ?? "Исполнитель не указан") — \(item.title ?? "Трек")") { perform(.playReference(item.track)) }
+                            .swipeActions {
+                                Button("Удалить", role: .destructive) { autoReserve.removeAll { $0.track == item.track } }
+                            }
+                    }
+                    if !autoReserve.isEmpty {
+                        Button("Очистить автоматический резерв", role: .destructive) { autoReserve = [] }
+                    }
+                }
                 Section("Ссылка на трек") {
 
                     TextField("Вставь ссылку из «Поделиться»", text: $queueInput)
@@ -6275,7 +6387,7 @@ struct ContentView: View, MusicCommandHandling {
                     }
                 }
             }
-            .navigationTitle("Очередь +ONE")
+            .navigationTitle("Далее")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { EditButton() }
                 ToolbarItem(placement: .confirmationAction) {
@@ -7115,6 +7227,7 @@ struct ContentView: View, MusicCommandHandling {
                 }
                 Section("Голос Плюсика") {
                     NavigationLink("Интеллект Плюсика") { aiConfiguration }
+                    NavigationLink("Голос и продолжение разговора") { speechConfiguration }
                     wakeWordSection
                     Button("Проверить голос") {
                         showsMusicPanel = false
@@ -7158,6 +7271,33 @@ struct ContentView: View, MusicCommandHandling {
         }
     }
 
+    private var speechConfiguration: some View {
+        Form {
+            Section("Продолжение разговора") {
+                Picker("Ожидание после ответа", selection: $followUpSeconds) {
+                    ForEach([5, 10, 15, 20], id: \.self) { Text("\($0) сек.").tag($0) }
+                }
+            }
+            Section("Русские голоса на iPad") {
+                Picker("Голос", selection: $selectedVoice) {
+                    Text("Автоматически").tag("")
+                    ForEach(SpeechSynthesisService.russianVoices, id: \.identifier) {
+                        Text(SpeechSynthesisService.voiceLabel($0)).tag($0.identifier)
+                    }
+                    if !selectedVoice.isEmpty && !SpeechSynthesisService.russianVoices.contains(where: { $0.identifier == selectedVoice }) {
+                        Text("Недоступен · используется системный голос").tag(selectedVoice)
+                    }
+                }
+                Slider(value: $speechRate, in: 0.85...1.2, step: 0.05) { Text("Скорость речи") }
+                Slider(value: $speechPitch, in: 0.9...1.15, step: 0.05) { Text("Высота голоса") }
+                Button("Прослушать фразу") { voice.previewVoice() }.disabled(voice.state.isBusy)
+                Button("Сбросить настройки голоса") { selectedVoice = ""; speechRate = 1; speechPitch = 1 }
+                Text("Дополнительные голоса можно загрузить в системных настройках Универсального доступа, если они доступны для русского языка.").font(.footnote)
+            }
+        }
+        .navigationTitle("Голос Плюсика")
+    }
+
     private var aiConfiguration: some View {
         Form {
             Section("Провайдер") {
@@ -7165,7 +7305,6 @@ struct ContentView: View, MusicCommandHandling {
                     Text("Без облачного ИИ").tag(false)
                     Text("RouterAI · свой ключ").tag(true)
                 }
-                .disabled(voice.state.isBusy)
                 if aiSettings.enabled {
                     Text("После обращения сложный запрос и короткий контекст передаются в RouterAI. Запросы оплачиваются из твоего баланса.")
                         .font(.footnote)
@@ -7173,8 +7312,13 @@ struct ContentView: View, MusicCommandHandling {
             }
             Section("Ключ RouterAI") {
                 Text(aiSettings.hasKey ? "Ключ сохранён в Связке ключей" : "Ключ не сохранён")
-                if showAIKey { TextField("Введи новый ключ", text: $aiKeyDraft) }
-                else { SecureField("Введи новый ключ", text: $aiKeyDraft) }
+                Group {
+                    if showAIKey { TextField("Введи новый ключ", text: $aiKeyDraft) }
+                    else { SecureField("Введи новый ключ", text: $aiKeyDraft) }
+                }
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .privacySensitive()
                 Toggle("Показать при редактировании", isOn: $showAIKey)
                 HStack {
                     Button("Сохранить") {
@@ -7191,16 +7335,14 @@ struct ContentView: View, MusicCommandHandling {
                 .buttonStyle(.borderless)
                 Text("Для +ONE подойдёт отдельный ключ с ограничением расходов в RouterAI.").font(.footnote)
             }
-            .disabled(voice.state.isBusy)
             Section("Модель и подключение") {
+                Text("Текущая модель: " + (aiSettings.model.isEmpty ? "выбери модель" : aiSettings.model))
                 TextField("Идентификатор модели", text: $aiSettings.model)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                if !aiSettings.models.isEmpty {
-                    Menu("Выбрать из каталога") {
-                        ForEach(aiSettings.models, id: \.self) { id in
-                            Button(id) { aiSettings.model = id }
-                        }
+                if !aiSettings.recentModels.isEmpty {
+                    Menu("Недавно использованные") {
+                        ForEach(aiSettings.recentModels, id: \.self) { id in Button(id) { aiSettings.model = id } }
                     }
                 }
                 Button(aiSettings.checking ? "Проверяю…" : "Загрузить каталог моделей") {
@@ -7212,6 +7354,14 @@ struct ContentView: View, MusicCommandHandling {
                     .disabled(!aiSettings.configured || aiSettings.checking)
             }
             .disabled(voice.state.isBusy)
+            if !aiSettings.models.isEmpty {
+                Section("Каталог RouterAI") {
+                    TextField("Найти модель", text: $modelFilter).textInputAutocapitalization(.never)
+                    ForEach(AISettings.filteredModels(aiSettings.models, search: modelFilter), id: \.self) { id in
+                        Button(id) { aiSettings.model = id }
+                    }
+                }
+            }
             Section("Расход") {
                 Text("Сеанс. " + aiSettings.sessionUsage.summary)
                 Text("Месяц. " + aiSettings.monthUsage.summary)
@@ -7227,6 +7377,12 @@ struct ContentView: View, MusicCommandHandling {
             Text("Будет отправлен один короткий запрос. RouterAI может списать стоимость из твоего баланса.")
         }
         .onDisappear { aiKeyDraft = ""; showAIKey = false }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { aiKeyDraft = ""; showAIKey = false }
+        }
+        .overlay {
+            if scenePhase != .active { Color.black.ignoresSafeArea().accessibilityHidden(true) }
+        }
     }
 
     @ViewBuilder
@@ -7691,6 +7847,9 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: wakeWord.enabled) { _, enabled in
             voice.setParty(enabled: enabled, foreground: scenePhase == .active, module: wakeWord.diagnostics.primary.module)
+        }
+        .onChange(of: followUpSeconds) { _, value in
+            voice.followUpSeconds = [5, 10, 15, 20].contains(value) ? value : 10
         }
         .onChange(of: experimentalMusicDucking) { _, _ in
             if !experimentalMusicDucking {

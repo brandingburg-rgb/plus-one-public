@@ -261,6 +261,26 @@ enum VoiceIntentParser {
         return .choices(Array(matches.prefix(3)))
     }
 
+    static func voicedCatalogMatch(query: String, in items: [CatalogTrack]) -> VoiceCatalogResolution {
+        let value = normalize(query)
+        var variants = [value]
+        if !value.contains(" "), value.count >= 4 {
+            if value.hasSuffix("у") { variants.append(String(value.dropLast()) + "а") }
+            if value.hasSuffix("ю") { variants.append(String(value.dropLast()) + "я") }
+        }
+        for variant in variants {
+            let exact = items.filter { normalize($0.title) == variant }
+            if !exact.isEmpty { return catalogMatch(query: variant, in: exact) }
+        }
+        let artistTracks = items.filter { item in variants.contains { MusicRecommender.matchesArtist($0, credits: item.artist) } }
+        if Set(artistTracks.map(\.trackID)).count >= 2,
+           let first = artistTracks.first,
+           let label = first.artist.split(separator: ",").map(String.init).first(where: { variants.contains(normalize($0)) }) {
+            return .artistSelection(label.trimmingCharacters(in: .whitespaces), artistTracks)
+        }
+        return catalogMatch(query: query, in: items)
+    }
+
     private static func comparisonTokens(_ value: String) -> [String] {
         let text = normalize(value)
         let latin = text.applyingTransform(.toLatin, reverse: false) ?? text
@@ -288,6 +308,7 @@ enum VoiceCatalogResolution: Equatable {
     case resolved(CatalogTrack)
     case ambiguous
     case choices([CatalogTrack])
+    case artistSelection(String, [CatalogTrack])
     case notFound
     case failed
 }

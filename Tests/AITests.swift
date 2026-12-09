@@ -39,7 +39,7 @@ final class LiveProviderTests: XCTestCase {
             (401, "unused", .authorization),
             (429, "unused", .rateLimited(retryAfter: nil)),
             (200, "{oops", .invalidResponse),
-            (200, #"{"kind":"runCode"}"#, .invalidResponse),
+            (200, #"{"kind":"runCode"}"#, .unsupportedAction),
             (302, "unused", .transport("http"))
         ]
         for (status, content, expected) in cases {
@@ -73,6 +73,76 @@ final class LiveProviderTests: XCTestCase {
         XCTAssertFalse(settings.configured)
         XCTAssertNil(keys.value)
         XCTAssertFalse(settings.status.contains("fixture"))
+    }
+
+    func testModelSearchAndUnsupportedNavigationStayWithinTheirBoundaries() throws {
+        XCTAssertEqual(AISettings.filteredModels(["vendor/One", "vendor/two"], search: "ONE"), ["vendor/One"])
+        XCTAssertEqual(AISettings.filteredModels((0..<75).map(String.init), search: "").count, 30)
+        XCTAssertTrue(OneMusicLoginTest.permitsMusicNavigation(URL(string: "https://passport.yandex.ru/auth")))
+        XCTAssertFalse(OneMusicLoginTest.permitsMusicNavigation(URL(string: "https://music.yandex.ru.example.com")))
+        XCTAssertFalse(OneMusicLoginTest.permitsMusicNavigation(URL(string: "https://music.yandex.ru:444/")))
+        XCTAssertFalse(OneMusicLoginTest.permitsMusicNavigation(URL(string: "http://music.yandex.ru")))
+        XCTAssertFalse(OneMusicLoginTest.permitsMusicNavigation(URL(string: "javascript:0")))
+    }
+
+    func testRouterRejectsWrongOriginAndExcessiveResponseBeforeDecoding() async throws {
+        let cases: [(URL, Data)] = [
+            (try XCTUnwrap(URL(string: "https://example.org/api/v1/chat/completions")), Data()),
+            (try XCTUnwrap(URL(string: "https://routerai.ru/api/v1/chat/completions")), Data(count: 512 * 1024 + 1))
+        ]
+        for (url, data) in cases {
+            let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { _ in
+                (data, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+            })
+            do {
+                _ = try await provider.respond(to: .host("расскажи шутку"))
+                XCTFail("Expected response rejection")
+            } catch {
+                XCTAssertEqual(error as? AIProviderError, .invalidResponse)
+            }
+        }
+    }
+
+    func testCompletionRateLimitAndCredentialRedaction() async throws {
+        var count = 0
+        var instant: TimeInterval = 0
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { request in
+            count += 1
+            XCTAssertFalse(String(decoding: request.httpBody ?? Data(), as: UTF8.self).contains("fixture-only"))
+            return try self.answer(#"{"kind":"answer","text":"Привет"}"#, at: XCTUnwrap(request.url))
+        }, now: { instant })
+        do {
+            _ = try await provider.respond(to: .host("Повтори fixture-only"))
+            XCTFail("Credential must never be sent in the prompt")
+        } catch { XCTAssertEqual(error as? AIProviderError, .contentFiltered) }
+        XCTAssertEqual(count, 0)
+        for _ in 0..<8 { _ = try await provider.respond(to: .host("расскажи шутку")) }
+        do {
+            _ = try await provider.respond(to: .host("расскажи шутку"))
+            XCTFail("Ninth request inside a minute must be refused")
+        } catch { XCTAssertEqual(error as? AIProviderError, .rateLimited(retryAfter: nil)) }
+        XCTAssertEqual(count, 8)
+        instant = 60
+        _ = try await provider.respond(to: .host("расскажи шутку"))
+        XCTAssertEqual(count, 9)
+    }
+
+    func testStructuredSelectionUsesExactCatalogNamesAndRejectsOpaqueInstructions() throws {
+        XCTAssertEqual(IntentRouter.route("Поставь музыку нулевых"), .model(.musicWish))
+        XCTAssertEqual(IntentRouter.route("Русский рэп 2010-х"), .model(.musicWish))
+        XCTAssertEqual(IntentRouter.route("Включи Сансару"), .local(.playQuery("сансару")))
+        let a = CatalogTrack(albumID: 1, trackID: 2, title: "Сансара", artist: "Баста")
+        let b = CatalogTrack(albumID: 1, trackID: 3, title: "Другой трек", artist: "Баста")
+        XCTAssertEqual(VoiceIntentParser.voicedCatalogMatch(query: "сансару", in: [a, b]), .resolved(a))
+        XCTAssertEqual(VoiceIntentParser.voicedCatalogMatch(query: "басту", in: [a, b]), .artistSelection("Баста", [a, b]))
+        let candidate = MusicSelection.Candidate(title: "Сансара", artist: "Баста")
+        XCTAssertTrue(candidate.matches(a))
+        XCTAssertFalse(candidate.matches(b))
+        let injected = MusicSelection.Candidate(title: "https://example.org", artist: "Баста")
+        let rejected = MusicSelection(kind: .era, label: "2000–2009", candidates: [injected])
+        guard case .failure(.invalidSelection) = ActionValidator().validate([.musicSelection(rejected)], allowed: [.musicSelection]) else {
+            return XCTFail("Unexpected acceptance of URL as a track")
+        }
     }
 }
 @MainActor
@@ -108,7 +178,7 @@ final class AITests: XCTestCase {
     /// contract in `bench/action-contract.json` (asserted on the Node side).
     func testActionAllowlistMatchesTheSharedContract() {
         let expected: [AIActionKind] = [
-            .startMusic, .playQuery, .queueQuery, .next, .previous, .pause, .resume,
+            .startMusic, .playQuery, .queueQuery, .musicSelection, .next, .previous, .pause, .resume,
             .like, .dislike, .answer, .clarify, .noAction,
         ]
         XCTAssertEqual(AIActionKind.allCases, expected)

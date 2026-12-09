@@ -41,6 +41,8 @@ enum IntentRouter {
         "в стиле", "в духе", "настроение", "настроения", "под настроение",
         "для вечеринки", "для танцев", "повеселее", "погрустнее", "потише",
         "подборку", "плейлист", "что-нибудь включи", "включи что", "поставь что",
+        "музыка нулевых", "музыку нулевых", "русский рэп", "русскую музыку",
+        "хочу потанцевать", "спокойную музыку", "что нибудь похожее", "давай русскую",
     ]
 
     /// Words that signal free conversation, a question or a joke rather than a
@@ -70,6 +72,9 @@ enum IntentRouter {
     static func route(_ phrase: String, offline: VoiceIntent? = nil) -> HostRoute {
         let text = VoiceIntentParser.normalize(phrase)
         guard !text.isEmpty else { return .local(.unknown) }
+        if text.hasPrefix("нет давай ") { return .model(.musicWish) }
+        if ["почему", "а еще", "а еще один", "да", "нет", "нет другую", "нет не эту",
+            "а теперь музыку"].contains(text) { return .model(.contextual) }
 
         let intent = offline ?? VoiceIntentParser.parse(phrase)
 
@@ -92,6 +97,9 @@ enum IntentRouter {
             // A named request still runs the real catalog search first; only a
             // mood/wish is handed to the model.
             if looksLikeWish(query) { return .model(.musicWish) }
+            if ["альбом ", "песни ", "треки ", "исполнителя ", "песни группы "].contains(where: query.hasPrefix) {
+                return .model(.musicWish)
+            }
             if text.range(of: #"\b(?:песню|трек|саундтрек)\b.*\bиз\s+(?:фильма|сериала|игры|восьмой мили)"#,
                           options: .regularExpression) != nil { return .model(.hardSearch) }
             if distinctControlCount(text) > 1 { return .model(.unclearIntent) }

@@ -236,6 +236,10 @@ final class SpeechRecognitionService: SpeechRecognizing {
             diagnostics.engineRunning = true
             diagnostics.recognitionTaskActive = true
             diagnostics.mode = "wake-on-device"
+            diagnostics.localeAvailable = true
+            diagnostics.onDeviceAvailable = true
+            diagnostics.speech = "local-analyzer"
+            diagnostics.lastError = "none"
         } catch {
             if wakeID == id { stopWake() }
             throw error

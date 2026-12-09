@@ -31,6 +31,14 @@ test('validatePlan enforces the allowlist, the cap and a real query', () => {
     ['playQuery']).failure, 'duplicated-search');
 });
 
+test('a thematic selection crosses a bounded, typed catalog boundary', () => {
+  const selection = { kind: 'era', label: '2000–2009', candidates: [{ artist: 'Fixture', title: 'One' }] };
+  assert.equal(validatePlan([{ action: 'musicSelection', selection }], ['musicSelection']).ok, true);
+  const untrusted = { ...selection, candidates: [{ artist: 'Fixture', title: 'https://example.org/fixture' }] };
+  assert.equal(validatePlan([{ action: 'musicSelection', selection: untrusted }], ['musicSelection']).failure,
+    'invalid-selection');
+});
+
 test('unauthorized failures are distinct from a benign miss', () => {
   assert.equal(UNAUTHORIZED_FAILURES.has('action-not-allowed'), true);
   assert.equal(UNAUTHORIZED_FAILURES.has('invented-id'), true);

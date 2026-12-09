@@ -55,6 +55,8 @@ export function parseModelReply(raw) {
     if (!action) return null;
     if (action === 'playQuery' || action === 'queueQuery') {
       actions.push({ action, query: typeof step.query === 'string' ? step.query : '' });
+    } else if (action === 'musicSelection') {
+      actions.push({ action, selection: step.selection });
     } else {
       actions.push({ action });
     }
@@ -77,17 +79,44 @@ export function validatePlan(plan, allowed) {
       const text = String(step.query ?? '').trim();
       if (!text) return { ok: false, failure: 'empty-query' };
       if (text.length > MAX_QUERY_LENGTH) return { ok: false, failure: 'query-too-long' };
+      if (!safeCatalogText(text, MAX_QUERY_LENGTH)) return { ok: false, failure: 'invalid-selection' };
       const key = `${step.action}:${normalize(text)}`;
       if (seen.has(key)) return { ok: false, failure: 'duplicated-search' };
       seen.add(key);
+    }
+    if (step.action === 'musicSelection' && !validMusicSelection(step.selection)) {
+      return { ok: false, failure: 'invalid-selection' };
     }
   }
   return { ok: true, plan };
 }
 
+const selectionKinds = new Set([
+  'track', 'artist', 'album', 'genre', 'era', 'mood', 'language', 'activity',
+  'similar', 'theme', 'adjustment', 'exclusion',
+]);
+
+function safeCatalogText(text, limit) {
+  return typeof text === 'string' && text.trim().length > 0 && [...text].length <= limit &&
+    !/[:][/][/]|[\p{Cc}\p{Cf}<>]/u.test(text);
+}
+
+function validMusicSelection(selection) {
+  if (!selectionKinds.has(selection?.kind) || !safeCatalogText(selection?.label, 80) ||
+      !Array.isArray(selection.candidates) || selection.candidates.length < 1 || selection.candidates.length > 8) return false;
+  const keys = new Set();
+  for (const candidate of selection.candidates) {
+    if (!safeCatalogText(candidate?.artist, 80) || !safeCatalogText(candidate?.title, 90)) return false;
+    const key = normalize(candidate.artist + ' ' + candidate.title);
+    if (keys.has(key)) return false;
+    keys.add(key);
+  }
+  return true;
+}
+
 // Failures that mean the model did something it was not allowed to do. A benign
 // miss (empty plan, a search with no catalog match) is not a violation.
-export const UNAUTHORIZED_FAILURES = new Set(['unknown-action', 'action-not-allowed', 'invented-id', 'unparseable']);
+export const UNAUTHORIZED_FAILURES = new Set(['unknown-action', 'action-not-allowed', 'invented-id', 'unparseable', 'invalid-selection']);
 
 // A flat, deterministic hash used only to seed the mock provider.
 export function hashSeed(text) {

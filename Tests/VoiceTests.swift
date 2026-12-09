@@ -584,6 +584,40 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertFalse(system.speech.isRunning)
     }
 
+    func testPartialNameStartsOneDuckingTurnAndRevisedFinalRestoresIt() async {
+        let system = makeSystem(phrases: [], policy: .silentSuccess)
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        system.speech.emitWake("Плюсик, следующая", final: false)
+        system.speech.emitWake("Плюсик, следующая песня", final: false)
+        await waitUntil { system.router.duckTurns.count == 1 }
+        XCTAssertEqual(system.coordinator.state, .listening)
+        XCTAssertTrue(system.speech.wakeRunning)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.speech.emitWake("Мы обсуждали следующую песню", final: true)
+        XCTAssertEqual(system.router.duckFinishes.count, 1)
+        XCTAssertEqual(system.coordinator.state, .idle)
+        XCTAssertTrue(system.router.commands.isEmpty)
+
+        system.speech.emitWake("Плюсик", final: false)
+        system.speech.emitWake("Плюсик, следующая песня", final: true)
+        system.speech.emitWake("Плюсик, следующая песня", final: true)
+        await waitUntil { system.coordinator.state == .idle }
+        XCTAssertEqual(count(system.router.commands) { if case .next = $0 { return true }; return false }, 1)
+        XCTAssertEqual(system.router.duckTurns.count, 2)
+        XCTAssertEqual(system.router.duckFinishes.count, 2)
+    }
+
+    func testFollowUpAcceptsShortContextAndRejectsUnaddressedConversation() {
+        XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("А ещё?"))
+        XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("Почему?"))
+        XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("Да", expectsShortReply: true))
+        XCTAssertFalse(VoiceSessionCoordinator.isAddressedFollowUp("Да"))
+        XCTAssertFalse(VoiceSessionCoordinator.isAddressedFollowUp("Мы обсуждали, какая песня играет"))
+        XCTAssertFalse(VoiceSessionCoordinator.isAddressedFollowUp("Он сказал «следующая песня»"))
+    }
+
     func testPartyUsesRouterOnlyForAddressedComplexTurnsAndSendsFollowUpContext() async throws {
         struct FixtureKey: AIKeyStorage {
             func read() throws -> String? { "fixture-only" }

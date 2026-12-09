@@ -22,6 +22,7 @@ struct ActionValidator {
         case queryTooLong(Int)
         case emptyText
         case duplicatedSearch
+        case invalidSelection
 
         var category: String {
             switch self {
@@ -32,6 +33,7 @@ struct ActionValidator {
             case .queryTooLong: return "query-too-long"
             case .emptyText: return "empty-text"
             case .duplicatedSearch: return "duplicated-search"
+            case .invalidSelection: return "invalid-selection"
             }
         }
     }
@@ -51,12 +53,15 @@ struct ActionValidator {
                 let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return .failure(.emptyQuery) }
                 guard text.count <= maxQueryLength else { return .failure(.queryTooLong(text.count)) }
+                guard MusicSelection.safe(text, limit: maxQueryLength) else { return .failure(.invalidSelection) }
                 let key = "\(action.kind.rawValue):\(VoiceIntentParser.normalize(text))"
                 guard seenQueries.insert(key).inserted else { return .failure(.duplicatedSearch) }
             case let .answer(text), let .clarify(text):
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     return .failure(.emptyText)
                 }
+            case let .musicSelection(selection):
+                guard selection.valid else { return .failure(.invalidSelection) }
             default:
                 break
             }
