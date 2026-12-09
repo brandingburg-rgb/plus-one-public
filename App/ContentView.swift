@@ -7807,7 +7807,23 @@ struct ContentView: View, MusicCommandHandling {
         .background(wine)
     }
 
-    var body: some View {
+    @ViewBuilder
+    private var selectedScreen: some View {
+        if !test.showOriginal {
+            switch screen {
+            case .music:
+                if !showSearchPreview { musicScreen }
+            case .karaoke:
+                karaokeScreen
+            case .entertainment:
+                EntertainmentView(engine: $entertainment, speak: { voice.previewVoice($0) })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(wine)
+            }
+        }
+    }
+
+    private var playerLayout: some View {
 
         // The header (top bar + search field) is attached to the top safe area
         // with `safeAreaInset`, so when the keyboard opens the field can never
@@ -7846,21 +7862,7 @@ struct ContentView: View, MusicCommandHandling {
                     )
                     .opacity(showSearchPreview && !test.showOriginal && screen == .music ? 0 : 1)
 
-                if !test.showOriginal {
-
-                    switch screen {
-
-                    case .music:
-                        if !showSearchPreview { musicScreen }
-
-                    case .karaoke:
-                        karaokeScreen
-                    case .entertainment:
-                        EntertainmentView(engine: $entertainment, speak: { voice.previewVoice($0) })
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(wine)
-                    }
-                }
+                selectedScreen
             }
 
             .background(wine)
@@ -7903,6 +7905,10 @@ struct ContentView: View, MusicCommandHandling {
         .sheet(isPresented: $showsMusicPanel) {
             musicPanelContent
         }
+    }
+
+    private var playbackObservers: some View {
+        playerLayout
         .onChange(of: test.isPlaying) { _, playing in
             if playing { recoveryNotice = nil }
         }
@@ -7970,7 +7976,10 @@ struct ContentView: View, MusicCommandHandling {
             finishFlowIfReady()
             if flow.intent != nil { discoverReserve() }
         }
+    }
 
+    var body: some View {
+        playbackObservers
         .onAppear {
 
             configureVoice()

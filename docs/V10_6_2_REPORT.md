@@ -1,6 +1,6 @@
 # +ONE v10.6.2 — Entertainment & Voice
 
-Заявка на сборку 17 в `feature/v10.6.2-entertainment-voice`. Контроль физически проверенной инженерной сборки 16 — `v10.6.1-recovery-point` на `38a3dbf`. Исходный отчёт владельца по 16-й сборке: 69 PASS, 11 FAIL, 10 BLOCKED, аудиочасть 12/12. Замечания о пропусках имени и диалоге учитываются независимо от отметок PASS.
+Сборка 17 в `feature/v10.6.2-entertainment-voice`, код `be918ef`. Контроль физически проверенной инженерной сборки 16 — `v10.6.1-recovery-point` на `38a3dbf`. Исходный отчёт владельца по 16-й сборке: 69 PASS, 11 FAIL, 10 BLOCKED, аудиочасть 12/12. Замечания о пропусках имени и диалоге учитываются независимо от отметок PASS.
 
 ## IMPLEMENTED
 
@@ -15,4 +15,4 @@
 
 **Security Gate — NOT VERIFIED** для свойств Keychain, crash reports, недоступных исторических журналов и полной финансовой приёмки. Владелец подтвердил 2FA и экранные проверки сборки 16. Граница импортируемого JSON фиксирована, размер ограничен, подтверждение обязательно.
 
-[Прогон](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48328186572) · [Игры](ENTERTAINMENT_ARCHITECTURE.md) · [Локальный TTS](LOCAL_TTS_FEASIBILITY.md) · [Диск](YANDEX_DISK_INTEGRATION.md) · [Чек-лист](V10_6_2_IPAD_RETEST.md)
+[Итоговый прогон](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48329602494) · [Игры](ENTERTAINMENT_ARCHITECTURE.md) · [Локальный TTS](LOCAL_TTS_FEASIBILITY.md) · [Диск](YANDEX_DISK_INTEGRATION.md) · [Чек-лист](V10_6_2_IPAD_RETEST.md)

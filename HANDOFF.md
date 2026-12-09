@@ -2,7 +2,7 @@
 
 ## v10.6.2
 
-Публичная ветка `feature/v10.6.2-entertainment-voice`, код `560b173`. Контрольная сборка 16 — `v10.6.1-recovery-point` на `38a3dbf`. Базовые проверки `node --test Tests/*.mjs`, `git diff --check`, `node bench/snapshot-check.mjs`. Для macOS `bash scripts/test-ipad.sh`. Windows упаковывает Release ZIP через `scripts/package-ipad.ps1`.
+Публичная ветка `feature/v10.6.2-entertainment-voice`, код `be918ef`. Контрольная сборка 16 — `v10.6.1-recovery-point` на `38a3dbf`. Базовые проверки `node --test Tests/*.mjs`, `git diff --check`, `node bench/snapshot-check.mjs`. Для macOS `bash scripts/test-ipad.sh`. Windows упаковывает Release ZIP через `scripts/package-ipad.ps1`.
 
 Игры локальны, музыкальный WebView и AVAudioEngine сохраняются, тематический резерв использует официальный каталог. Отдельные условия Айдара и прямого Диска описаны в документации. [Отчёт](docs/V10_6_2_REPORT.md) · [Приёмка](docs/V10_6_2_IPAD_RETEST.md)
 
