@@ -590,6 +590,7 @@ final class VoiceCoordinatorTests: XCTestCase {
         defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
         await waitUntil { system.coordinator.partyCapture == .wakeReady }
         system.speech.emitWake("Плюсик, следующая", final: false)
+        system.speech.emitWake("следующая", final: false)
         system.speech.emitWake("Плюсик, следующая песня", final: false)
         await waitUntil { system.router.duckTurns.count == 1 }
         XCTAssertEqual(system.coordinator.state, .listening)
@@ -666,6 +667,22 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(requests.last?.filter { $0["role"] == "assistant" }.map { $0["content"] ?? "" },
                        ["Реплика из теста"])
         XCTAssertEqual(settings.sessionUsage.requests, 2)
+        let dialog = system.coordinator.diagnostics.conversationID
+        for (index, followUp) in ["А ещё один", "Почему?", "А что ты думаешь об этом", "Расскажи подробнее"].enumerated() {
+            system.synthesis.finishNow()
+            await waitUntil { system.coordinator.partyCapture == .followUp }
+            system.speech.emitWake("Мы вчера разговаривали", final: true)
+            XCTAssertEqual(requests.count, index + 2)
+            system.speech.emitWake(followUp, final: true)
+            await waitUntil { system.coordinator.state == .speaking }
+            XCTAssertEqual(requests.count, index + 3)
+            XCTAssertEqual(system.coordinator.diagnostics.conversationID, dialog)
+        }
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.partyCapture == .followUp }
+        system.speech.emitWake("Всё, спасибо", final: true)
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        XCTAssertEqual(requests.count, 6)
     }
 
     func testPersistentSessionRespectsFailedPreparationAndInterruptions() async {

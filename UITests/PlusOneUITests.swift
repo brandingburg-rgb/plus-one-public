@@ -20,6 +20,21 @@ final class PlusOneUITests: XCTestCase {
         add(attachment)
     }
 
+    func testEntertainmentAndVisibleQueueKeepMockMusicPlaying() {
+        let app = launch()
+        XCTAssertTrue(app.staticTexts["Тестовый трек A"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["music.upNext"].exists)
+        app.buttons["tab.entertainment"].tap()
+        XCTAssertTrue(app.buttons["entertainment.start"].waitForExistence(timeout: 5))
+        app.buttons["entertainment.start"].tap()
+        XCTAssertTrue(app.buttons["entertainment.finish"].exists)
+        app.buttons["entertainment.finish"].tap()
+        XCTAssertTrue(app.staticTexts["Игра завершена"].exists)
+        capture("12 Entertainment")
+        app.buttons["tab.music"].tap()
+        XCTAssertTrue(app.buttons["Пауза"].exists)
+    }
+
     private func launchVoice(_ phrase: String, extra: [String] = []) -> XCUIApplication {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft

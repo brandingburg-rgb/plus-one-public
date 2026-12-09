@@ -308,7 +308,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.6.1 · голос",
+            "+ONE v10.6.2 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -376,6 +376,8 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var modelRequests = 0
     private var voiceTurns = 0
     private var continueAfterAnswer = false
+    private var wakeNotBefore: TimeInterval = 0
+    var entertainmentCommand: ((String) -> String?)?
     private var aiSettings: AISettings?
     private var aiHost: AIHost?
     private var cloudTurn: UUID?
@@ -516,16 +518,22 @@ final class VoiceSessionCoordinator: ObservableObject {
         wakeTask = Task { [weak self] in
             // Let TTS and its acoustic tail drain before installing the new
             // tap. Every new stream discards earlier partial results.
-            try? await Task.sleep(for: .milliseconds(600))
+            let delay = max(0, (self?.wakeNotBefore ?? 0) - ProcessInfo.processInfo.systemUptime)
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
             guard let self, self.wakeOwner == owner, !Task.isCancelled else { return }
             do {
                 self.prepareMusicAudio()
                 guard self.audioSession.ownsMusicSession else { throw SpeechRecognitionError.captureRouteMismatch }
                 try self.audioSession.activateForVoice()
                 try self.audioSession.validateCaptureRoute()
+                var firstAddress: (String, Bool)?
                 try await self.speech.startWake(module: self.wakeModule, result: { [weak self] text, final in
-                    guard let self, self.wakeOwner == owner,
-                          self.partyCapture == .wakeReady || self.partyCapture == .followUp else { return }
+                    guard let self, self.wakeOwner == owner else { return }
+                    if self.partyCapture == .wakeStarting {
+                        if text.count <= 600 && WakeWordGate.addressedCommand(text) != nil { firstAddress = (text, final) }
+                        return
+                    }
+                    guard self.partyCapture == .wakeReady || self.partyCapture == .followUp else { return }
                     self.handleWakeSegment(text, final: final)
                 }, failure: { [weak self] in self?.wakeFailed(owner) })
                 guard self.wakeOwner == owner else { return }
@@ -541,6 +549,10 @@ final class VoiceSessionCoordinator: ObservableObject {
                 } else {
                     self.clearConversation()
                     self.partyCapture = .wakeReady
+                }
+                if let (text, final) = firstAddress {
+                    firstAddress = nil
+                    self.handleWakeSegment(text, final: final)
                 }
             } catch {
                 self.wakeFailed(owner)
@@ -559,14 +571,16 @@ final class VoiceSessionCoordinator: ObservableObject {
     static func isAddressedFollowUp(_ phrase: String, expectsShortReply: Bool = false) -> Bool {
         let value = VoiceIntentParser.normalize(phrase)
         guard !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return false }
-        if ["а еще", "а еще один", "почему", "нет другую", "нет не эту", "давай русскую",
+        if ["а еще", "а еще один", "почему", "нет другую", "нет не эту", "давай русскую", "давай другой",
+            "повтори правила", "следующий вопрос", "пропусти вопрос", "заверши игру",
             "что нибудь повеселее", "расскажи еще", "а теперь музыку"].contains(value) { return true }
         if expectsShortReply && ["да", "нет", "первую", "вторую"].contains(value) { return true }
         let local = VoiceIntentParser.parse(phrase)
         if local == .finishConversation { return true }
         if ["следующая песня", "следующий трек", "следующую песню", "предыдущая песня",
             "поставь на паузу", "продолжай музыку", "что сейчас играет"].contains(value) { return true }
-        if ["расскажи ", "поставь ", "включи ", "объясни ", "давай ", "нет давай ", "а поставь ", "а включи ",
+        if ["расскажи ", "поставь ", "включи ", "объясни ", "скажи ", "нет давай ", "а поставь ", "а включи ",
+             "а что ты думаешь", "а кто это поет", "давай другой ", "давай другую ",
              "а теперь "].contains(where: value.hasPrefix) { return true }
         return phrase.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") &&
             ["а кто ", "а что ", "что ", "как ", "почему ", "зачем ", "кто ", "когда "].contains(where: value.hasPrefix)
@@ -647,7 +661,9 @@ final class VoiceSessionCoordinator: ObservableObject {
         let eligible = addressed != nil || (namedContinuation && (!final || continuation)) ||
             (followUpAllowed && continuation)
         guard eligible else {
-            if wakeCandidate != nil { rollbackCandidate("wake-hypothesis-revised") }
+            // A volatile hypothesis can omit the leading word on its next
+            // revision. Wait for final confirmation or the bounded deadline.
+            if final && wakeCandidate != nil { rollbackCandidate("wake-hypothesis-revised") }
             return
         }
         beginWakeCandidate(now: now)
@@ -793,7 +809,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         }
     }
 
-    func previewVoice() {
+    func previewVoice(_ text: String = "Ну что, друзья, поставим что-нибудь из старого доброго?") {
         guard !state.isBusy else { return }
         suspendWake()
         clearConversation()
@@ -803,7 +819,7 @@ final class VoiceSessionCoordinator: ObservableObject {
             guard let self, self.sessionID == id else { return }
             await self.quietMusic()
             guard self.sessionID == id, !Task.isCancelled else { return }
-            self.speak("Ну что, друзья, поставим что-нибудь из старого доброго?")
+            self.speak(text)
         }
     }
 
@@ -1026,6 +1042,10 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func processPhrase(_ text: String) {
         mark("routingStartedMs")
+        if let reply = entertainmentCommand?(text) {
+            speak(reply)
+            return
+        }
         if ["выключи режим вечеринки", "отключи режим вечеринки"].contains(VoiceIntentParser.normalize(text)) {
             endTurn(reason: "party-disabled-by-command", allowResume: true)
             disableParty?()
@@ -1105,6 +1125,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                 }
             case let .fallback(reason, _, _):
                 self.note("ai-failure=\(reason)")
+                self.continueAfterAnswer = reason != "rate-limited" && !self.conversation.isEmpty
                 self.speak(AISettings.userMessage(reason))
             case .rejected:
                 self.continueAfterAnswer = true
@@ -1297,6 +1318,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func finishSpeech(error: String?) {
         guard state == .speaking else { return }
+        wakeNotBefore = ProcessInfo.processInfo.systemUptime + 0.6
         timer?.cancel()
         diagnostics.synthesis = error ?? "finished"
         if let error {
@@ -1344,7 +1366,12 @@ final class VoiceSessionCoordinator: ObservableObject {
         release(allowResume: true, reason: "silent-success")
         recognizedText = ""
         state = .idle
-        clearConversation()
+        if partyEnabled && !conversation.isEmpty && voiceTurns < 8 &&
+            ProcessInfo.processInfo.systemUptime < conversationDeadline {
+            awaitingContinuation = true
+        } else {
+            clearConversation()
+        }
         scheduleWake()
     }
 

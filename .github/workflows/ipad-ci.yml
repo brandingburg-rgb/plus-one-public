@@ -60,6 +60,9 @@ jobs:
           plutil -extract CFBundleShortVersionString raw "$plist" | tee artifacts/device/version.log
           test "$(cat artifacts/device/version.log)" = "$expected_version"
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$expected_build"
+          test -s "$app/Assets.car"
+          plutil -p "$plist" > artifacts/device/info-plist.log
+          grep -q '"AppIcon"' artifacts/device/info-plist.log
           ditto -c -k --keepParent "$app" artifacts/device/PlusOne-iPadOS-unsigned.zip
           payload="$RUNNER_TEMP/plusone-ipa/Payload"
           mkdir -p "$payload"

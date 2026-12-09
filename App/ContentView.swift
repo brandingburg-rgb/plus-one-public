@@ -270,9 +270,7 @@ struct MusicRecommender {
 
     static func matchesArtist(_ query: String, credits: String) -> Bool {
         let expected = VoiceIntentParser.normalize(query)
-        return !expected.isEmpty && credits.split(separator: ",").contains {
-            VoiceIntentParser.normalize(String($0)) == expected
-        }
+        return !expected.isEmpty && VoiceIntentParser.normalize(credits) == expected
     }
 
     static func artistHint(for query: String) -> String? {
@@ -313,7 +311,7 @@ struct MusicRecommender {
                   !spoken.contains(candidate.trackID),
                   candidate.automaticContent.kind.isAllowed,
                   isLikelyVocalOriginal(candidate.title) else { return false }
-            if let queryArtist, !matchesArtist(queryArtist, credits: candidate.artist) { return false }
+            if let queryArtist, !candidate.matchesArtist(queryArtist) { return false }
             let artist = normalize(candidate.artist)
             if respectArtistGuard, blockedArtists.contains(artist) { return false }
             // Only a genuinely accepted candidate is remembered, so the relaxed
@@ -442,6 +440,25 @@ final class MusicPreferences: ObservableObject {
 
     var favoriteArtists: Set<String> {
         Set(favoriteKeys.compactMap { meta[$0]?.artist }.map(MusicRecommender.normalize).filter { !$0.isEmpty })
+    }
+
+    var backupFavorites: [String] {
+        favoriteKeys.sorted().compactMap { entry in
+            let parts = entry.split(separator: ":")
+            guard parts.count == 2, let album = UInt64(parts[0]), let id = UInt64(parts[1]), album > 0, id > 0 else { return nil }
+            return "https://music.yandex.ru/album/\(album)/track/\(id)"
+        }
+    }
+
+    func mergeBackup(favorites: [String], dislikes: [UInt64]) {
+        for item in favorites.compactMap(YandexTrackReference.init) where exclusions[String(item.trackID)] == nil {
+            favoriteKeys.insert(Self.id(item))
+        }
+        let likedIDs = Set(favoriteKeys.compactMap { $0.split(separator: ":").last.flatMap { UInt64($0) } })
+        for id in dislikes where !likedIDs.contains(id) && exclusions[String(id)] == nil {
+            exclusions[String(id)] = QueueMetadata(title: "Трек \(id)", artist: "")
+        }
+        save()
     }
 
     private func save() {
@@ -619,6 +636,19 @@ struct CatalogTrack: Hashable, Identifiable {
     let title: String
     let artist: String
     var catalogType: String? = nil
+    var artistCredits: [String]? = nil
+
+    var creditedArtists: [String] {
+        if let artistCredits, !artistCredits.isEmpty { return artistCredits }
+        // Legacy rows carried comma-and-space separated credits without
+        // structure. New WebKit rows preserve individual caption nodes.
+        return artist.components(separatedBy: ", ")
+    }
+
+    func matchesArtist(_ value: String) -> Bool {
+        MusicRecommender.matchesArtist(value, credits: artist) ||
+            creditedArtists.contains { MusicRecommender.matchesArtist(value, credits: $0) }
+    }
 
     var automaticContent: (kind: CatalogContent, source: String) {
         CatalogContent.classify(type: catalogType, title: title, artist: artist)
@@ -669,12 +699,14 @@ struct CatalogPageSample: Decodable {
         let title: String
         let artist: String
         let catalogType: String?
+        let artistCredits: [String]?
 
         var track: CatalogTrack? {
             guard let album = UInt64(albumID), album > 0,
                   let id = UInt64(trackID), id > 0,
                   !title.isEmpty, !artist.isEmpty else { return nil }
-            return CatalogTrack(albumID: album, trackID: id, title: title, artist: artist, catalogType: catalogType)
+            return CatalogTrack(albumID: album, trackID: id, title: title, artist: artist, catalogType: catalogType,
+                                artistCredits: artistCredits.map { Array($0.prefix(12)) })
         }
     }
     let width: Int
@@ -712,7 +744,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6.1 · поиск",
+            "+ONE v10.6.2 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -794,7 +826,9 @@ enum CatalogProbe {
           const category = publicCategory(row);
           const catalogType = supported.find(value => value !== 'music') ||
             (category && category !== 'category:music' ? category : null) || supported[0] || category;
-          tracks.push({ albumID, trackID, title, artist, ...(catalogType ? { catalogType } : {}) });
+          const artistCredits = [...new Set(artists.filter(Boolean))];
+          tracks.push({ albumID, trackID, title, artist, ...(artistCredits.length > 1 || artist.includes(',') ? { artistCredits } : {}),
+                        ...(catalogType ? { catalogType } : {}) });
         }
         return { tracks, linkCount };
       }
@@ -4917,6 +4951,7 @@ enum OneScreen: String, CaseIterable {
 
     case music = "Музыка"
     case karaoke = "Караоке"
+    case entertainment = "Развлечения"
 
     var icon: String {
 
@@ -4924,6 +4959,8 @@ enum OneScreen: String, CaseIterable {
 
         case .music:
             return "music.note"
+        case .entertainment:
+            return "party.popper"
 
         case .karaoke:
             return "mic.fill"
@@ -5028,23 +5065,12 @@ private struct SystemVolumeControl: UIViewRepresentable {
     func makeUIView(context: Context) -> MPVolumeView {
         let view = MPVolumeView(frame: .zero)
         view.showsRouteButton = false
-        if let tint {
-            view.tintColor = UIColor(tint)
-            let amber = UIColor(tint)
-            let image = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { renderer in
-                let context = renderer.cgContext
-                context.setShadow(offset: .zero, blur: 5, color: amber.withAlphaComponent(0.75).cgColor)
-                context.setFillColor(amber.cgColor)
-                context.fillEllipse(in: CGRect(x: 8, y: 8, width: 14, height: 14))
-            }
-            let track = UIGraphicsImageRenderer(size: CGSize(width: 7, height: 5)).image { _ in
-                amber.setFill()
-                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 7, height: 5), cornerRadius: 2.5).fill()
-            }.resizableImage(withCapInsets: UIEdgeInsets(top: 0, left: 3, bottom: 0, right: 3))
-            view.setVolumeThumbImage(image, for: .normal)
-            view.setMinimumVolumeSliderImage(track, for: .normal)
-        }
+        view.tintColor = tint.map { UIColor($0) }
         return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MPVolumeView, context: Context) -> CGSize? {
+        CGSize(width: min(220, max(0, proposal.width ?? 220)), height: 36)
     }
 
     func updateUIView(_ view: MPVolumeView, context: Context) {
@@ -5066,6 +5092,8 @@ struct ContentView: View, MusicCommandHandling {
 
     @StateObject private var karaoke: KaraokeStore
     @StateObject private var voice: VoiceSessionCoordinator
+    @State private var entertainment = EntertainmentEngine()
+    @AppStorage("plusone.games.finished") private var gamesFinished = 0
     @State private var voiceRouter = VoiceCommandBridge()
     @ObservedObject private var preferences = MusicPreferences.shared
     @State private var voicePause: VoiceMusicPause?
@@ -5144,6 +5172,9 @@ struct ContentView: View, MusicCommandHandling {
     @State private var flow = SmartFlow()
     @State private var autoReserve: [QueueItem] = []
     @State private var activeMusicTheme: MusicSelection?
+    @State private var themeRefill = ThemeRefill()
+    @State private var themeTask: Task<Void, Never>?
+    @State private var themeOwner = UUID()
     @State private var preparingSelection = false
     @State private var flowReason = "not-started"
     @State private var lastConfirmedStart = false
@@ -5320,7 +5351,7 @@ struct ContentView: View, MusicCommandHandling {
             return !preferences.isExcluded(track, title: candidate.title, artist: candidate.artist)
         }
         let artistMismatch = allowed.filter { candidate in
-            queryArtist.map { !MusicRecommender.matchesArtist($0, credits: candidate.artist) } ?? false
+            queryArtist.map { !candidate.matchesArtist($0) } ?? false
         }.count
         let blocked = Set(excludedReferences.map(\.trackID))
         let duplicateOrRecent = allowed.filter { blocked.contains($0.trackID) }.count
@@ -5387,10 +5418,7 @@ struct ContentView: View, MusicCommandHandling {
     private func discoverReserve() {
         guard !preparingSelection else { return }
         if activeMusicTheme != nil {
-            if autoReserve.isEmpty {
-                flowReason = "theme-exhausted"
-                if flow.intent != nil { flow.exhaust() }
-            }
+            discoverThemeReserve()
             return
         }
         #if DEBUG && targetEnvironment(simulator)
@@ -5470,6 +5498,12 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func cancelFlowSearch() {
+        if themeTask != nil {
+            themeTask?.cancel()
+            themeTask = nil
+            themeOwner = UUID()
+            search.cancelAutomatic()
+        }
         if flow.isDiscovering, let query = flow.lastQuery {
             search.cancelAutomatic()
             recordFlowAttempt(query, detail: "excluded=0")
@@ -5642,6 +5676,7 @@ struct ContentView: View, MusicCommandHandling {
             flow.reset()
             autoReserve.removeAll()
             activeMusicTheme = nil
+            themeRefill = ThemeRefill()
             failedAutomaticTracks.removeAll()
             flowReason = "stopped"
             stopReason = "stopped"
@@ -5662,6 +5697,7 @@ struct ContentView: View, MusicCommandHandling {
     /// It runs once when the view appears and never re-creates the WebView.
     private func configureVoice() {
         voice.attachAI(aiSettings)
+        voice.entertainmentCommand = { [self] phrase in self.applyEntertainmentCommand(phrase) }
         voice.followUpSeconds = [5, 10, 15, 20].contains(followUpSeconds) ? followUpSeconds : 10
         voice.disableParty = { [self] in self.wakeWord.setEnabled(false) }
         wakeWord.onModeChange = { _ in } // The coordinator owns production capture.
@@ -5695,6 +5731,47 @@ struct ContentView: View, MusicCommandHandling {
         voiceRouter.onObserve = { [self] in self.voicePlaybackEvidence }
         voiceRouter.onOutcome = { [self] command, before in self.voiceCommandOutcome(command, before: before) }
         voice.attach(router: voiceRouter)
+    }
+
+    private func applyEntertainmentCommand(_ phrase: String) -> String? {
+        guard !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return nil }
+        let command = VoiceIntentParser.normalize(phrase)
+        if let game = EntertainmentEngine.requestedGame(command) {
+            entertainment.start(game, category: 0, people: 2)
+            screen = .entertainment
+            return game.rules
+        }
+        guard screen == .entertainment, entertainment.phase == .playing else { return nil }
+        switch command {
+        case "повтори правила": return entertainment.game.rules
+        case "заверши игру", "закончи игру":
+            entertainment.finish()
+            return "Игра завершена."
+        case "следующий вопрос", "пропусти вопрос", "пропусти":
+            entertainment.advance()
+            if entertainment.game == .charades {
+                return entertainment.phase == .finished ? "Игра завершена." : "Следующий участник."
+            }
+            return entertainment.card?.text ?? "Игра завершена."
+        default: return nil
+        }
+    }
+
+    private func localBackup() -> LocalBackup {
+        LocalBackup(schema: 1, queue: Array(musicQueue.tracks.prefix(300)).map(\.shareLink),
+                    favorites: Array(preferences.backupFavorites.prefix(500)),
+                    dislikes: Array(preferences.dislikedIDs.sorted().prefix(500)),
+                    duckingPercent: musicDuckingPercent, followUpSeconds: followUpSeconds, gamesFinished: gamesFinished)
+    }
+
+    private func importBackup(_ backup: LocalBackup) {
+        editQueue { queue in
+            for track in backup.queue.compactMap(YandexTrackReference.init) { queue.add(track) }
+        }
+        preferences.mergeBackup(favorites: backup.favorites, dislikes: backup.dislikes)
+        musicDuckingPercent = backup.duckingPercent
+        followUpSeconds = backup.followUpSeconds
+        gamesFinished = max(gamesFinished, backup.gamesFinished)
     }
 
     /// A second press while recording finishes the phrase; Cancel is separate.
@@ -6090,29 +6167,18 @@ struct ContentView: View, MusicCommandHandling {
         cancelFlowSearch()
         preparingSelection = true
         defer { preparingSelection = false }
-        var confirmed: [CatalogTrack] = []
-        for candidate in selection.candidates {
+        for (index, candidate) in selection.candidates.prefix(3).enumerated() {
             guard stillCurrent(), !Task.isCancelled, !search.isBusy else { return 0 }
-            let tracks = await withCheckedContinuation { (continuation: CheckedContinuation<[CatalogTrack], Never>) in
-                var pending = true
-                let complete: ([CatalogTrack]) -> Void = { tracks in
-                    guard pending else { return }
-                    pending = false
-                    continuation.resume(returning: tracks)
-                }
-                let requestID = search.run(candidate.query, origin: .automatic, onResults: complete, onFailure: { complete([]) })
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                    guard pending else { return }
-                    if let requestID { self.search.cancelAutomatic(ownedBy: requestID) }
-                    complete([])
-                }
+            let tracks = await readThemeCatalog(candidate.query)
+            guard stillCurrent(), !Task.isCancelled else { return 0 }
+            guard let track = ThemeRefill.match(candidate, in: tracks) else { continue }
+            let added = installVoiceSelection(selection, confirmed: [track])
+            if added > 0 {
+                themeRefill.pending = Array(selection.candidates.dropFirst(index + 1))
+                return added
             }
-            let exact = tracks.filter { candidate.matches($0) }
-            let identities = Set(exact.map(\.trackID))
-            if identities.count == 1, let track = exact.first { confirmed.append(track) }
         }
-        guard stillCurrent(), !Task.isCancelled, !confirmed.isEmpty else { return 0 }
-        return installVoiceSelection(selection, confirmed: confirmed)
+        return 0
     }
 
     private func installVoiceSelection(_ selection: MusicSelection, confirmed: [CatalogTrack]) -> Int {
@@ -6124,8 +6190,80 @@ struct ContentView: View, MusicCommandHandling {
         if added == 0 {
             activeMusicTheme = oldTheme
             autoReserve = oldReserve
+        } else {
+            themeRefill = ThemeRefill()
+            themeRefill.remember(confirmed, favorites: preferences.favoriteArtists)
+            let used = Set(excludedReferences.map(\.trackID))
+            themeRefill.verifiedBacklog = Array(confirmed.filter { !used.contains($0.trackID) }.prefix(40))
+            flow.succeed()
         }
         return added
+    }
+
+    private func readThemeCatalog(_ query: String) async -> [CatalogTrack] {
+        guard !search.isBusy else { return [] }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<[CatalogTrack], Never>) in
+            var pending = true
+            let complete: ([CatalogTrack]) -> Void = { tracks in
+                guard pending else { return }
+                pending = false
+                continuation.resume(returning: tracks)
+            }
+            let request = search.run(query, origin: .automatic, onResults: complete, onFailure: { complete([]) })
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                guard pending else { return }
+                if let request { self.search.cancelAutomatic(ownedBy: request) }
+                complete([])
+            }
+        }
+    }
+
+    private func discoverThemeReserve() {
+        guard themeTask == nil, !search.isBusy, !showSearchPreview, autoReserve.count < SmartFlow.reserveTarget else { return }
+        let owner = UUID()
+        themeOwner = owner
+        themeTask = Task { @MainActor in
+            defer { if themeOwner == owner { themeTask = nil } }
+            flowReason = "theme-refilling"
+            for _ in 0..<3 {
+                guard !Task.isCancelled, themeOwner == owner, stopReason != "pause", stopReason != "stopped",
+                      !search.isBusy, autoReserve.count < SmartFlow.reserveTarget else { return }
+                if !themeRefill.verifiedBacklog.isEmpty {
+                    let added = buildReserve(from: themeRefill.verifiedBacklog)
+                    let used = Set(excludedReferences.map(\.trackID))
+                    themeRefill.verifiedBacklog.removeAll { added == 0 || used.contains($0.trackID) }
+                    if added > 0 {
+                        flow.succeed()
+                        flowReason = "theme-refilled"
+                        finishFlowIfReady()
+                        continue
+                    }
+                }
+                guard let query = themeRefill.next() else {
+                    if autoReserve.isEmpty {
+                        flowReason = "theme-exhausted"
+                        if flow.intent != nil { flow.exhaust() }
+                    }
+                    return
+                }
+                let rows = await readThemeCatalog(query.text)
+                guard !Task.isCancelled, themeOwner == owner else { return }
+                let accepted = query.confirmed(in: rows)
+                let added = buildReserve(from: accepted)
+                if added > 0 {
+                    let used = Set(excludedReferences.map(\.trackID))
+                    themeRefill.verifiedBacklog = Array(accepted.filter { !used.contains($0.trackID) }.prefix(40))
+                    themeRefill.remember(accepted, favorites: preferences.favoriteArtists)
+                    flow.succeed()
+                    flowReason = "theme-refilled"
+                    finishFlowIfReady()
+                }
+            }
+            if autoReserve.isEmpty, flow.intent != nil {
+                flow.cancelPlayback()
+                flowReason = themeRefill.hasWork ? "theme-refill-no-match" : "theme-exhausted"
+            }
+        }
     }
 
     // MARK: - Native catalog search
@@ -6352,7 +6490,7 @@ struct ContentView: View, MusicCommandHandling {
 
                 Section("Автоматический резерв") {
                     if let theme = activeMusicTheme { Text("Тема: " + theme.label) }
-                    if preparingSelection || flow.isDiscovering { ProgressView("Проверяю каталог") }
+                    if preparingSelection || flow.isDiscovering || themeTask != nil { ProgressView("Проверяю каталог") }
                     if autoReserve.isEmpty { Text(activeMusicTheme == nil ? "Резерв пуст" : "Подборка закончилась") }
                     ForEach(autoReserve, id: \.track) { item in
                         Button("\(item.artist ?? "Исполнитель не указан") — \(item.title ?? "Трек")") { perform(.playReference(item.track)) }
@@ -6669,7 +6807,20 @@ struct ContentView: View, MusicCommandHandling {
                         }
                         .frame(maxWidth: .infinity)
                         Divider().background(Color.white.opacity(0.08))
-                        plusikArea
+                        VStack {
+                            plusikArea
+                            Button {
+                                musicPanel = .queue
+                                showsMusicPanel = true
+                            } label: {
+                                Label("Далее · \(musicQueue.tracks.count + autoReserve.count)", systemImage: "list.bullet")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("music.upNext")
+                            .padding(.horizontal, 10)
+                        }
                             .frame(width: wide ? proxy.size.width * 0.28 : proxy.size.width * 0.42)
                     }
                 }
@@ -6701,7 +6852,8 @@ struct ContentView: View, MusicCommandHandling {
                 .foregroundStyle(.secondary)
 
             SystemVolumeControl(tint: amber)
-                .frame(width: 220, height: 30)
+                .frame(maxWidth: 220)
+                .frame(height: 36)
 
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
@@ -7074,6 +7226,10 @@ struct ContentView: View, MusicCommandHandling {
                 Button {
 
                     if tab == .music { clearSearchField() }
+                    if tab == .entertainment {
+                        test.showOriginal = false
+                        showSearchPreview = false
+                    }
                     screen = tab
 
                 } label: {
@@ -7109,7 +7265,7 @@ struct ContentView: View, MusicCommandHandling {
                 }
 
                 .buttonStyle(.plain)
-                .accessibilityIdentifier(tab == .music ? "tab.music" : "tab.karaoke")
+                .accessibilityIdentifier(tab == .music ? "tab.music" : (tab == .karaoke ? "tab.karaoke" : "tab.entertainment"))
             }
         }
     }
@@ -7120,7 +7276,7 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6.1")
+            Text("+ONE / WebKit v10.6.2")
 
                 .font(.headline.italic())
 
@@ -7201,6 +7357,7 @@ struct ContentView: View, MusicCommandHandling {
                     test.openMusic()
                 }
                 Button("Поиск и очередь") { musicPanel = .queue }
+                NavigationLink("Резервная копия") { LocalBackupView(snapshot: localBackup, apply: importBackup) }
                 Button("Громкость") { perform(.volume) }
                 Button("Тестовый альбом") {
                     showsMusicPanel = false
@@ -7418,7 +7575,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6.1 · воспроизведение",
+            "+ONE v10.6.2 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -7690,6 +7847,10 @@ struct ContentView: View, MusicCommandHandling {
 
                     case .karaoke:
                         karaokeScreen
+                    case .entertainment:
+                        EntertainmentView(engine: $entertainment, speak: { voice.previewVoice($0) })
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(wine)
                     }
                 }
             }
@@ -7736,6 +7897,9 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: test.isPlaying) { _, playing in
             if playing { recoveryNotice = nil }
+        }
+        .onChange(of: entertainment.phase) { previous, next in
+            if previous == .playing, next == .finished { gamesFinished = min(100_000, gamesFinished + 1) }
         }
         .onChange(of: test.snapshotSequence) { _, _ in observeMusicDucking() }
         .onChange(of: test.confirmedWidgetTrack) { _, track in
@@ -7870,6 +8034,7 @@ struct ContentView: View, MusicCommandHandling {
         .onReceive(tick) { _ in
 
             test.refreshSnapshot()
+            if entertainment.deadline != nil { entertainment.tick() }
         }
 
         .task(id: lyricsTaskKey) { [key = lyricsTaskKey] in

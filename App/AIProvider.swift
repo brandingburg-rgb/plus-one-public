@@ -88,7 +88,7 @@ struct MusicSelection: Decodable, Equatable {
         func matches(_ track: CatalogTrack) -> Bool {
             let normalize = VoiceIntentParser.normalize
             return normalize(title) == normalize(track.title) &&
-                MusicRecommender.matchesArtist(artist, credits: track.artist)
+                track.matchesArtist(artist)
         }
     }
     let kind: Kind

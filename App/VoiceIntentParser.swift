@@ -236,7 +236,7 @@ enum VoiceIntentParser {
         var scores: [UInt64: (track: CatalogTrack, score: Int)] = [:]
         var order: [UInt64] = []
         for item in items where item.reference != nil {
-            let artistFields = item.artist.split(separator: ",").map(String.init) + [item.artist]
+            let artistFields = item.creditedArtists + [item.artist]
             let artists = artistFields.map(comparisonTokens).filter { !$0.isEmpty }
             let decorated = item.title.range(
                 of: #"(?i)\s*(?:\(|\[|\s[-–—]\s)[^\n]*(?:remix|live|cover|karaoke|instrumental|ремикс|концерт|кавер|караоке|инструментал)"#,
@@ -268,15 +268,15 @@ enum VoiceIntentParser {
             if value.hasSuffix("у") { variants.append(String(value.dropLast()) + "а") }
             if value.hasSuffix("ю") { variants.append(String(value.dropLast()) + "я") }
         }
+        let artistTracks = items.filter { item in variants.contains { item.matchesArtist($0) } }
+        if (Set(artistTracks.map(\.trackID)).count >= 2 || (variants.count > 1 && !artistTracks.isEmpty)),
+           let first = artistTracks.first,
+           let label = first.creditedArtists.first(where: { variants.contains(normalize($0)) }) {
+            return .artistSelection(label.trimmingCharacters(in: .whitespaces), artistTracks)
+        }
         for variant in variants {
             let exact = items.filter { normalize($0.title) == variant }
             if !exact.isEmpty { return catalogMatch(query: variant, in: exact) }
-        }
-        let artistTracks = items.filter { item in variants.contains { MusicRecommender.matchesArtist($0, credits: item.artist) } }
-        if Set(artistTracks.map(\.trackID)).count >= 2,
-           let first = artistTracks.first,
-           let label = first.artist.split(separator: ",").map(String.init).first(where: { variants.contains(normalize($0)) }) {
-            return .artistSelection(label.trimmingCharacters(in: .whitespaces), artistTracks)
         }
         return catalogMatch(query: query, in: items)
     }
