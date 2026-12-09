@@ -3,7 +3,8 @@
 ## v10.6.1 — естественный диалог и безопасность
 
 - Stage C физически принят с замечаниями. 46 PASS, 2 FAIL, 1 BLOCKED. Активация по имени, RouterAI с личным ключом, динамик и A2DP подтверждены владельцем. В короткой пробе — 8/10 обращений с трёх метров. Метка `v10.6-stageC-recovery-point` закрепляет сборку 15 на `b80d213`.
-- Сборка 16. Раннее приглушение, окно диалога после готовности микрофона, тематический резерв, «Далее», выбор голоса и фильтр моделей. Рабочая ветка `feature/v10.6.1-natural-interaction-security`, код `215bc3a`. 72 локальных теста, разбор Swift и проверка diff прошли. [CI](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48267039693) · [Отчёт](docs/V10_6_1_REPORT.md) · [Приёмка на iPad](docs/V10_6_1_IPAD_RETEST.md)
+- Сборка 16. Раннее приглушение, окно диалога после готовности микрофона, тематический резерв, «Далее», выбор голоса и фильтр моделей. Рабочая ветка `feature/v10.6.1-natural-interaction-security`, код `38a3dbf`. Прошли 72 локальные проверки, 162 модульных и 16 UI-тестов. На симуляторе iPad (A16) с iPadOS 26.2 получены 11 PNG. [CI](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48272545250) · [Артефакт](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48272545250/artifacts/16270955715)
+- Неподписанный IPA сохранён в `artifacts/windows/PlusOne-iPadOS-v10.6.1-unsigned.ipa`. SHA-256 `CDB7F5E8D1D8B0C03B65316009F531D1279A9E94D74899FE0948FC455E4926D7`. Security Gate — **NOT VERIFIED** по свойствам физического устройства, 2FA и части исторических материалов. В проверенных материалах раскрытие действующих ключей не подтверждено. Далее — подпись и физическая приёмка владельцем. [Отчёт](docs/V10_6_1_REPORT.md) · [Чек-лист](docs/V10_6_1_IPAD_RETEST.md)
 
 ## v10.6 Stage C — локальное имя и RouterAI
 

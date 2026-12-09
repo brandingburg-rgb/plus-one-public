@@ -2,7 +2,9 @@
 
 ## v10.6.1
 
-Рабочая ветка `feature/v10.6.1-natural-interaction-security` в `brandingburg-rgb/plus-one-public`, код `215bc3a`. Рабочая опора — физически принятый Stage C, `v10.6-stageC-recovery-point` на коммите сборки `b80d213`. Приоритет — реакции на имя, пять реплик подряд, подтверждение темы в «Далее» и аудио на iPad и A2DP.
+Рабочая ветка `feature/v10.6.1-natural-interaction-security` в `brandingburg-rgb/plus-one-public`, код и CI сборки 16 — `38a3dbf`. Рабочая опора — физически принятый Stage C, `v10.6-stageC-recovery-point` на коммите сборки `b80d213`. Приоритет — реакции на имя, пять реплик подряд, подтверждение темы в «Далее», аудио и приватность на iPad.
+
+Прошли 72 локальные проверки, 162 модульных и 16 UI-тестов. Проверенный IPA находится в `artifacts/windows/PlusOne-iPadOS-v10.6.1-unsigned.ipa`. SHA-256 `CDB7F5E8D1D8B0C03B65316009F531D1279A9E94D74899FE0948FC455E4926D7`. Закрытый Security Gate хранится локально. [CI](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48272545250) · [Артефакт](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48272545250/artifacts/16270955715)
 
 Один аудиодвижок и прежняя категория. Промежуточное распознавание владеет одним lease и не исполняет действия. Каталог подтверждает кандидатов темы, а `SmartFlow` соблюдает ручной приоритет. Новые настройки выключаются и меняются без сброса авторизации. Для повторения проверок нужны `node --test Tests/*.mjs`, `node bench/snapshot-check.mjs`, на macOS `bash scripts/test-ipad.sh`; для Windows пользуйся `scripts/package-ipad.ps1` с ZIP Release. [Карта проекта](PROJECT_MAP.md) · [Отчёт](docs/V10_6_1_REPORT.md) · [Приёмка](docs/V10_6_1_IPAD_RETEST.md)
 
