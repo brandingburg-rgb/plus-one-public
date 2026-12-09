@@ -1,5 +1,7 @@
 # +ONE — карта проекта
 
+- Stage C: `App/AIProvider.swift` — RouterAI, Keychain и учёт. `App/AIHost.swift` — отменяемый запрос и проверка плана. `App/SpeechRecognitionService.swift` — общий PCM-вход ручного режима и локального ожидания имени. [Отчёт](docs/V10_6_STAGE_C_REPORT.md)
+
 Краткая навигация. Подробности — в указанных документах; всю историю не загружай.
 
 ## Экономный порядок загрузки контекста

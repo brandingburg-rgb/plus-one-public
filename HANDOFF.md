@@ -1,5 +1,11 @@
 # Передача +ONE
 
+## Stage C
+
+Публичный `brandingburg-rgb/plus-one-public`, ветка `feature/v10.6-live-ai-host`. Stage B восстанавливается с `v10.6-stageB-recovery-point` на `c39b3f5`. Приватный архив хранится отдельно. Следующая проверка — RouterAI с ключом владельца и физическое распознавание имени на iPad. [Отчёт](docs/V10_6_STAGE_C_REPORT.md) · [Чек-лист](docs/V10_6_STAGE_C_IPAD_RETEST.md)
+
+Локально запусти `node --test Tests/*.mjs`, `git diff --check` и `node bench/snapshot-check.mjs`. `bash scripts/test-ipad.sh` воспроизводит симуляторный этап workflow на macOS. На Windows `scripts/package-ipad.ps1` собирает IPA из `device/PlusOne-iPadOS-unsigned.zip`. Сохраняй единую аудиосессию и `AVAudioEngine`. TTS и ручное распознавание временно закрывают tap ожидания. [Карта проекта](PROJECT_MAP.md) · [CI и Windows](docs/CI_WINDOWS.md)
+
 ## Рабочая точка
 
 - Репозиторий [brandingburg-rgb/plus-one](https://github.com/brandingburg-rgb/plus-one), приватный. Согласована подготовка чистой публичной копии (см. раздел «Публичный snapshot»).
