@@ -6,6 +6,8 @@
 
 Локально запусти `node --test Tests/*.mjs`, `git diff --check` и `node bench/snapshot-check.mjs`. `bash scripts/test-ipad.sh` воспроизводит симуляторный этап workflow на macOS. На Windows `scripts/package-ipad.ps1` собирает IPA из `device/PlusOne-iPadOS-unsigned.zip`. Сохраняй единую аудиосессию и `AVAudioEngine`. TTS и ручное распознавание временно закрывают tap ожидания. [Карта проекта](PROJECT_MAP.md) · [CI и Windows](docs/CI_WINDOWS.md)
 
+Код сборки 15 — `b7962e8`, коммит Release CI — `b80d213`. Прошли 71 локальный, 156 модульных и 16 UI-тестов. IPA в `artifacts/windows/PlusOne-iPadOS-v10.6-stageC-unsigned.ipa`, SHA-256 `D67AAEA89749DEB90E484C26C83588F275E1F0E3869689963355B6D8490D272C`. Приоритет — проверить надёжность распознавания и возврата громкости на динамике и A2DP, затем подключение реальной модели с ключом владельца. [Артефакт 16259587760](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48249783429/artifacts/16259587760)
+
 ## Рабочая точка
 
 - Репозиторий [brandingburg-rgb/plus-one](https://github.com/brandingburg-rgb/plus-one), приватный. Согласована подготовка чистой публичной копии (см. раздел «Публичный snapshot»).

@@ -4,7 +4,8 @@
 
 - Stage B принят как промежуточная сборка: **15 PASS, 0 FAIL, 0 BLOCKED, 1 не проверено**. Субъективное качество Станции отдельно не оценивалось. Семь журналов показывали встроенный микрофон, A2DP и сохранённую категорию. Метка `v10.6-stageB-recovery-point` на `c39b3f5` соответствует CI 48048185099 и артефакту 16164635311. v10.5.6 остаётся стабильной контрольной версией.
 - Stage C подключает локальный SpeechAnalyzer к существующему аудиодвижку, ввод пользовательского ключа RouterAI с Keychain, короткий диалог, типизированные музыкальные действия и фильтр серийного контента. Аудиокоординатор сохранён. Публичная ветка `feature/v10.6-live-ai-host`, приватный архив сохранён.
-- Локально 71 Node-тест, статический разбор Swift и `git diff --check` прошли. Проверка на реальном iPad требует ключа владельца и установленного русского ресурса iPadOS 26. [Отчёт](docs/V10_6_STAGE_C_REPORT.md) · [Проверка iPad](docs/V10_6_STAGE_C_IPAD_RETEST.md)
+- Код Release `b7962e8`, коммит CI `b80d213`. 71 локальный тест, 156 модульных и 16 UI-тестов на iPad (A16) с iPadOS 26.2 прошли без отказов. Xcode 26.3, 28 мин 50 с на стандартном `macos-15-intel`. Сохранены 11 PNG. [CI 48249783429](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48249783429) · [Артефакт 16259587760](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/48249783429/artifacts/16259587760)
+- Готов `artifacts/windows/PlusOne-iPadOS-v10.6-stageC-unsigned.ipa`, SHA-256 `D67AAEA89749DEB90E484C26C83588F275E1F0E3869689963355B6D8490D272C`. CRC и двоичное совпадение с Release проверены. Подпись и физическая проверка RouterAI, активации по имени и A2DP выполняются на iPad владельца. [Отчёт](docs/V10_6_STAGE_C_REPORT.md) · [Проверка iPad](docs/V10_6_STAGE_C_IPAD_RETEST.md)
 
 ## v10.6 — этап B «AI & Wake Word Foundation» (CI зелёный, отчёт готов)
 
