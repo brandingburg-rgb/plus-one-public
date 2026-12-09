@@ -170,6 +170,30 @@ enum CatalogContent: String {
 
     var isAllowed: Bool { self == .music || self == .unknown }
 
+    static func spokenSeries(in candidates: [CatalogTrack]) -> Set<UInt64> {
+        let number = try! NSRegularExpression(pattern: #"(?i)(?:\bчасть|\bpart|\bглава|\bвыпуск)\s+(\d{1,3})\s*[.!]?\s*$"#)
+        var groups: [String: [(UInt64, String)]] = [:]
+        for entry in candidates where entry.automaticContent.kind == .unknown {
+            let title = entry.title
+            let range = NSRange(title.startIndex..., in: title)
+            guard title.count >= 60, let match = number.firstMatch(in: title, range: range),
+                  let suffix = Range(match.range, in: title),
+                  let ordinal = Range(match.range(at: 1), in: title) else { continue }
+            let prefix = String(title[..<suffix.lowerBound])
+            let normalized = VoiceIntentParser.normalize(prefix)
+            let knownFormat = normalized.contains("это было в россии музыка") && prefix.contains("«") && prefix.contains("»")
+            let explicitSpeech = ["лекция", "лекторий", "аудиокнига", "подкаст", "интервью"]
+                .contains { (" " + normalized + " ").contains(" " + $0 + " ") }
+            let authors = entry.artist.split(separator: ",").map { VoiceIntentParser.normalize(String($0)) }.sorted()
+            guard knownFormat || (explicitSpeech && authors.count >= 2) else { continue }
+            groups[normalized + "|" + authors.joined(separator: ",") + (knownFormat ? "|known" : ""), default: []]
+                .append((entry.trackID, String(title[ordinal])))
+        }
+        return Set(groups.flatMap { key, items in
+            Set(items.map { $0.1 }).count >= (key.hasSuffix("|known") ? 2 : 3) ? items.map { $0.0 } : []
+        })
+    }
+
     static func classify(type: String?, title: String?, artist: String?) -> (kind: Self, source: String) {
         if let type, type.hasPrefix("category:"),
            let category = Self(rawValue: String(type.dropFirst("category:".count))) {
@@ -276,6 +300,7 @@ struct MusicRecommender {
         guard limit > 0 else { return [] }
 
         let blockedArtists = Set(recentArtists.prefix(2).map(normalize))
+        let spoken = CatalogContent.spokenSeries(in: candidates)
         let excludedIDs = Set(excluded.map(\.trackID))
         var seenKeys = Set<UInt64>()
         var ranked: [(CatalogTrack, Int)] = []
@@ -285,6 +310,7 @@ struct MusicRecommender {
                   !excludedIDs.contains(reference.trackID),
                   !dislikedIDs.contains(reference.trackID),
                   !seenKeys.contains(reference.trackID),
+                  !spoken.contains(candidate.trackID),
                   candidate.automaticContent.kind.isAllowed,
                   isLikelyVocalOriginal(candidate.title) else { return false }
             if let queryArtist, !matchesArtist(queryArtist, credits: candidate.artist) { return false }
@@ -5079,6 +5105,11 @@ struct ContentView: View, MusicCommandHandling {
     @FocusState private var searchFocused: Bool
     @State private var showSearchPreview = false
     @StateObject private var wakeWord: WakeWordDiagnosticStore
+    @StateObject private var aiSettings = AISettings()
+    @State private var aiKeyDraft = ""
+    @State private var showAIKey = false
+    @State private var showPartyConsent = false
+    @State private var showModelProbeConsent = false
     @State private var queueEndDecision = "—"
     @AppStorage("plusone.queueMeta.v1") private var queueMetaJSON = ""
 
@@ -5243,12 +5274,14 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func buildReserve(from candidates: [CatalogTrack]) -> Int {
+        let spoken = CatalogContent.spokenSeries(in: candidates)
+        autoReserve.removeAll { spoken.contains($0.track.trackID) }
         pruneExcludedReserve()
         let queryArtist = flow.queryDetail?.artist
         var counts: [CatalogContent: Int] = [:]
         var heuristic = 0
         let music = candidates.filter { candidate in
-            let content = candidate.automaticContent
+            let content = spoken.contains(candidate.trackID) ? (kind: CatalogContent.other, source: "serial-speech") : candidate.automaticContent
             counts[content.kind, default: 0] += 1
             if content.source == "heuristic" { heuristic += 1 }
             return content.kind.isAllowed
@@ -5277,7 +5310,7 @@ struct ContentView: View, MusicCommandHandling {
         let picked = Set(picks.map(\.trackID))
         let eligible = Set(allowed.map(\.trackID))
         recentContentReview = Array(candidates.prefix(40)).map { candidate in
-            let content = candidate.automaticContent
+            let content = spoken.contains(candidate.trackID) ? (kind: CatalogContent.other, source: "serial-speech") : candidate.automaticContent
             let decision = picked.contains(candidate.trackID) ? "reserve"
                 : (!content.kind.isAllowed ? "non-music" : (eligible.contains(candidate.trackID) ? "not-ranked" : "excluded"))
             return "trackID=\(candidate.trackID) type=\(content.kind.rawValue) source=\(content.source) decision=\(decision) title=\(candidate.title.prefix(96)) artist=\(candidate.artist.prefix(96))"
@@ -5590,6 +5623,8 @@ struct ContentView: View, MusicCommandHandling {
     /// Wires the voice coordinator to this view's own typed music controller.
     /// It runs once when the view appears and never re-creates the WebView.
     private func configureVoice() {
+        voice.attachAI(aiSettings)
+        wakeWord.onModeChange = { _ in } // Production capture is owned by voice, not the probe.
         test.preparePlaybackAudio = { [self] in
             if self.persistentAudioSession && self.experimentalMusicDucking && self.stopReason != "stopped" {
                 self.voice.prepareMusicAudio()
@@ -6994,6 +7029,14 @@ struct ContentView: View, MusicCommandHandling {
             .font(.caption)
             .foregroundStyle(.secondary)
 
+            if wakeWord.enabled {
+                Label(voice.state.isBusy ? voice.state.label : voice.partyCapture.label,
+                      systemImage: voice.partyCapture == .wakeReady || voice.partyCapture == .followUp || voice.isCapturing
+                        ? "mic.fill" : "mic.slash")
+                    .font(.caption)
+                    .foregroundStyle(amber)
+            }
+
             Button(
                 test.showOriginal
                     ? "Скрыть Яндекс"
@@ -7071,6 +7114,8 @@ struct ContentView: View, MusicCommandHandling {
                     retryLyrics += 1
                 }
                 Section("Голос Плюсика") {
+                    NavigationLink("Интеллект Плюсика") { aiConfiguration }
+                    wakeWordSection
                     Button("Проверить голос") {
                         showsMusicPanel = false
                         voice.testVoice()
@@ -7111,6 +7156,77 @@ struct ContentView: View, MusicCommandHandling {
                 }
             }
         }
+    }
+
+    private var aiConfiguration: some View {
+        Form {
+            Section("Провайдер") {
+                Picker("Режим", selection: $aiSettings.enabled) {
+                    Text("Без облачного ИИ").tag(false)
+                    Text("RouterAI · свой ключ").tag(true)
+                }
+                .disabled(voice.state.isBusy)
+                if aiSettings.enabled {
+                    Text("После обращения сложный запрос и короткий контекст передаются в RouterAI. Запросы оплачиваются из твоего баланса.")
+                        .font(.footnote)
+                }
+            }
+            Section("Ключ RouterAI") {
+                Text(aiSettings.hasKey ? "Ключ сохранён в Связке ключей" : "Ключ не сохранён")
+                if showAIKey { TextField("Введи новый ключ", text: $aiKeyDraft) }
+                else { SecureField("Введи новый ключ", text: $aiKeyDraft) }
+                Toggle("Показать при редактировании", isOn: $showAIKey)
+                HStack {
+                    Button("Сохранить") {
+                        aiSettings.save(aiKeyDraft)
+                        aiKeyDraft = ""
+                        showAIKey = false
+                    }.disabled(aiKeyDraft.isEmpty)
+                    Button("Удалить", role: .destructive) {
+                        aiSettings.remove()
+                        aiKeyDraft = ""
+                        showAIKey = false
+                    }.disabled(!aiSettings.hasKey)
+                }
+                .buttonStyle(.borderless)
+                Text("Для +ONE подойдёт отдельный ключ с ограничением расходов в RouterAI.").font(.footnote)
+            }
+            .disabled(voice.state.isBusy)
+            Section("Модель и подключение") {
+                TextField("Идентификатор модели", text: $aiSettings.model)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !aiSettings.models.isEmpty {
+                    Menu("Выбрать из каталога") {
+                        ForEach(aiSettings.models, id: \.self) { id in
+                            Button(id) { aiSettings.model = id }
+                        }
+                    }
+                }
+                Button(aiSettings.checking ? "Проверяю…" : "Загрузить каталог моделей") {
+                    aiSettings.check()
+                }
+                .disabled(!aiSettings.hasKey || aiSettings.checking)
+                Text(aiSettings.status)
+                Button("Проверить выбранную модель") { showModelProbeConsent = true }
+                    .disabled(!aiSettings.configured || aiSettings.checking)
+            }
+            .disabled(voice.state.isBusy)
+            Section("Расход") {
+                Text("Сеанс. " + aiSettings.sessionUsage.summary)
+                Text("Месяц. " + aiSettings.monthUsage.summary)
+                Text("Стоимость недоступна. Серверный лимит задаётся в RouterAI.")
+            }
+        }
+        .navigationTitle("Интеллект Плюсика")
+        .tint(amber)
+        .confirmationDialog("Проверить модель RouterAI?", isPresented: $showModelProbeConsent, titleVisibility: .visible) {
+            Button("Отправить тестовый запрос") { aiSettings.checkModel() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Будет отправлен один короткий запрос. RouterAI может списать стоимость из твоего баланса.")
+        }
+        .onDisappear { aiKeyDraft = ""; showAIKey = false }
     }
 
     @ViewBuilder
@@ -7304,7 +7420,7 @@ struct ContentView: View, MusicCommandHandling {
             HStack(spacing: 8) {
                 Toggle("Слушать имя", isOn: Binding(
                     get: { wakeWord.enabled },
-                    set: { wakeWord.setEnabled($0) }))
+                    set: { if $0 { showPartyConsent = true } else { wakeWord.setEnabled(false) } }))
                     .toggleStyle(.switch)
                     .font(.caption)
                     .disabled(!wakeWord.diagnostics.primary.isUsable && !wakeWord.enabled)
@@ -7320,10 +7436,17 @@ struct ContentView: View, MusicCommandHandling {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("diagnostics.wakeWord.report")
+            Text(voice.partyCapture.label).font(.caption)
         }
         .padding(8)
         .background(.black.opacity(0.15))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        .confirmationDialog("Включить режим вечеринки?", isPresented: $showPartyConsent, titleVisibility: .visible) {
+            Button("Все согласны · включить") { wakeWord.setEnabled(true) }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("В активном +ONE микрофон локально ожидает имя «Плюсик». Сообщи об этом участникам. В ожидании звук не записывается на диск и не передаётся в ИИ. Режим можно выключить в любой момент.")
+        }
     }
 
     /// The pinned header: the +ONE top bar and, on the music screen, the search
@@ -7528,9 +7651,13 @@ struct ContentView: View, MusicCommandHandling {
             // A phone call or another app taking the session aborts the turn
             // safely; +ONE never keeps listening across an interruption.
             guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-            invalidateVoiceRecovery(reason: "system-interruption")
-            voice.handleInterruption(reason: "system-interruption")
+                  let kind = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            if kind == .began {
+                invalidateVoiceRecovery(reason: "system-interruption")
+                voice.handleInterruption(reason: "system-interruption")
+            } else if scenePhase == .active {
+                voice.partyInterruptionEnded()
+            }
         }
 
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
@@ -7551,13 +7678,18 @@ struct ContentView: View, MusicCommandHandling {
                                     deviceChanged: deviceChanged)
         }
         .onChange(of: scenePhase) { _, phase in
+            voice.setParty(enabled: wakeWord.enabled, foreground: phase == .active, module: wakeWord.diagnostics.primary.module)
             if phase == .background {
+                aiSettings.cancelCheck()
                 invalidateVoiceRecovery(reason: "background")
                 voice.handleInterruption(reason: "background")
                 if !test.isPlaying, test.snapshot?.mediaPaused != false {
                     voice.endMusicAudio(reason: "background-idle")
                 }
             }
+        }
+        .onChange(of: wakeWord.enabled) { _, enabled in
+            voice.setParty(enabled: enabled, foreground: scenePhase == .active, module: wakeWord.diagnostics.primary.module)
         }
         .onChange(of: experimentalMusicDucking) { _, _ in
             voice.endMusicAudio(reason: "ducking-mode-changed")

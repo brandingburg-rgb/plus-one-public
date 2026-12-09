@@ -1,4 +1,79 @@
 import XCTest
+
+@MainActor
+final class LiveProviderTests: XCTestCase {
+    private final class MemoryKeys: AIKeyStorage {
+        var value: String?
+        func read() throws -> String? { value }
+        func replace(_ key: String) throws { value = key }
+        func remove() throws { value = nil }
+    }
+
+    private func answer(_ content: String, status: Int = 200, at url: URL) throws -> (Data, URLResponse) {
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "choices": [["message": ["content": content]]]
+        ])
+        return (payload, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status,
+                                                     httpVersion: nil, headerFields: nil)))
+    }
+
+    func testRouterAIUsesFixedHTTPSHostSelectedModelAndOneValidatedAction() async throws {
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://routerai.ru/api/v1/chat/completions")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture-only")
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(json["model"] as? String, "vendor/test")
+            XCTAssertEqual(json["max_tokens"] as? Int, 256)
+            return try self.answer(#"{"kind":"answer","text":"Привет"}"#, at: XCTUnwrap(request.url))
+        })
+        let reply = try await provider.respond(to: .host("расскажи шутку"))
+        XCTAssertEqual(reply.plan, [.answer("Привет")])
+        XCTAssertEqual(reply.modelID, "vendor/test")
+        XCTAssertEqual(reply.usage, .zero)
+    }
+
+    func testRouterAIRejectsAuthorizationRateLimitMalformedAndUnknownAction() async throws {
+        let cases: [(Int, String, AIProviderError)] = [
+            (401, "unused", .authorization),
+            (429, "unused", .rateLimited(retryAfter: nil)),
+            (200, "{oops", .invalidResponse),
+            (200, #"{"kind":"runCode"}"#, .invalidResponse),
+            (302, "unused", .transport("http"))
+        ]
+        for (status, content, expected) in cases {
+            let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { request in
+                try self.answer(content, status: status, at: XCTUnwrap(request.url))
+            })
+            do {
+                _ = try await provider.respond(to: .host("расскажи шутку"))
+                XCTFail("Unexpected accepted model response")
+            } catch {
+                XCTAssertEqual(error as? AIProviderError, expected)
+            }
+        }
+    }
+
+    func testKeyIsReplaceableRemovableAndCloudStartsDisabled() throws {
+        let name = "plusone.tests.ai." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let keys = MemoryKeys()
+        let settings = AISettings(keys: keys, defaults: defaults)
+        settings.save("fixture-first")
+        settings.save("fixture-replaced")
+        settings.model = "vendor/test"
+        XCTAssertFalse(settings.configured)
+        settings.enabled = true
+        XCTAssertTrue(settings.configured)
+        XCTAssertEqual(keys.value, "fixture-replaced")
+        XCTAssertFalse(defaults.persistentDomain(forName: name)?.values.contains { ($0 as? String) == keys.value } ?? true)
+        settings.remove()
+        XCTAssertFalse(settings.configured)
+        XCTAssertNil(keys.value)
+        XCTAssertFalse(settings.status.contains("fixture"))
+    }
+}
 @testable import PlusOne
 
 @MainActor

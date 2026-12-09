@@ -235,6 +235,21 @@ enum VoiceState: Equatable {
     }
 }
 
+enum PartyCaptureState: String {
+    case disabled, suspended, wakeStarting, wakeReady, followUp, failed
+
+    var label: String {
+        switch self {
+        case .disabled: return "Режим вечеринки выключен"
+        case .suspended: return "Ожидание приостановлено"
+        case .wakeStarting: return "Подготавливаю локальное распознавание"
+        case .wakeReady: return "Микрофон включён · слушаю имя"
+        case .followUp: return "Микрофон включён · жду вопрос"
+        case .failed: return "Ожидание имени недоступно · воспользуйся кнопкой"
+        }
+    }
+}
+
 /// Honest, copyable voice telemetry. It never stores the transcript.
 struct VoiceDiagnostics: Equatable {
     var sessionID = "—"
@@ -322,6 +337,22 @@ struct VoiceEndpoint {
 
 @MainActor
 final class VoiceSessionCoordinator: ObservableObject {
+    @Published private(set) var partyCapture: PartyCaptureState = .disabled
+    private var partyEnabled = false
+    private var foreground = false
+    private var wakeModule: WakeWordModule = .none
+    private var wakeTask: Task<Void, Never>?
+    private var wakeDeadline: Task<Void, Never>?
+    private var wakeOwner: UUID?
+    private var nameDeadline: Double = 0
+    private var conversation = ConversationContext()
+    private var followUp = ConversationWindow()
+    private var conversationDeadline: Double = 0
+    private var modelRequests = 0
+    private var voiceTurns = 0
+    private var continueAfterAnswer = false
+    private var aiSettings: AISettings?
+    private var aiHost: AIHost?
     @Published private(set) var state: VoiceState = .idle {
         didSet { if oldValue != state { note(state.label) } }
     }
@@ -395,6 +426,149 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     func attach(router: VoiceCommandRouting) { self.router = router }
 
+    func attachAI(_ settings: AISettings) {
+        guard aiSettings !== settings else { return }
+        aiSettings = settings
+        aiHost = AIHost(provider: settings.provider, validator: ActionValidator(maxSteps: 1))
+    }
+
+    func setParty(enabled: Bool, foreground: Bool, module: WakeWordModule) {
+        let wasEnabled = partyEnabled
+        let changed = partyEnabled != enabled || self.foreground != foreground || wakeModule != module
+        partyEnabled = enabled
+        self.foreground = foreground
+        wakeModule = module
+        guard changed else { return }
+        if !enabled || !foreground {
+            clearConversation()
+            suspendWake()
+            if state.isBusy, wasEnabled {
+                endTurn(reason: enabled ? "app-inactive" : "party-disabled", allowResume: !enabled)
+            }
+        } else {
+            scheduleWake()
+        }
+    }
+
+    func partyInterruptionEnded() { scheduleWake() }
+
+    private func clearConversation() {
+        followUp.cancel()
+        conversation.reset()
+        conversationDeadline = 0
+        modelRequests = 0
+        voiceTurns = 0
+    }
+
+    private func suspendWake() {
+        wakeOwner = nil
+        wakeTask?.cancel()
+        wakeTask = nil
+        wakeDeadline?.cancel()
+        wakeDeadline = nil
+        speech.stopWake()
+        nameDeadline = 0
+        partyCapture = partyEnabled ? .suspended : .disabled
+    }
+
+    private func scheduleWake() {
+        guard partyEnabled, foreground, wakeModule != .none, !state.isBusy, wakeOwner == nil else { return }
+        let owner = UUID()
+        wakeOwner = owner
+        partyCapture = .wakeStarting
+        wakeTask = Task { [weak self] in
+            // Let TTS and its acoustic tail drain before installing the new
+            // tap. Every new stream discards earlier partial results.
+            try? await Task.sleep(for: .milliseconds(600))
+            guard let self, self.wakeOwner == owner, !Task.isCancelled else { return }
+            do {
+                self.prepareMusicAudio()
+                guard self.audioSession.ownsMusicSession else { throw SpeechRecognitionError.captureRouteMismatch }
+                try self.audioSession.activateForVoice()
+                try self.audioSession.validateCaptureRoute()
+                try await self.speech.startWake(module: self.wakeModule, result: { [weak self] text, final in
+                    guard let self, self.wakeOwner == owner, final,
+                          self.partyCapture == .wakeReady || self.partyCapture == .followUp else { return }
+                    self.handleWakeSegment(text)
+                }, failure: { [weak self] in self?.wakeFailed(owner) })
+                guard self.wakeOwner == owner else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if self.followUp.isActive(now: now) {
+                    self.partyCapture = .followUp
+                    let delay = self.followUp.deadline - now
+                    self.wakeDeadline = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(delay))
+                        guard !Task.isCancelled, let self, self.wakeOwner == owner else { return }
+                        self.clearConversation()
+                        self.partyCapture = .wakeReady
+                    }
+                } else {
+                    self.clearConversation()
+                    self.partyCapture = .wakeReady
+                }
+            } catch {
+                self.wakeFailed(owner)
+            }
+        }
+    }
+
+    private func wakeFailed(_ owner: UUID) {
+        guard wakeOwner == owner else { return }
+        suspendWake()
+        partyCapture = .failed
+        note("wake-start-or-stream-failed")
+    }
+
+    static func isAddressedFollowUp(_ phrase: String) -> Bool {
+        let value = VoiceIntentParser.normalize(phrase)
+        let local = VoiceIntentParser.parse(phrase)
+        if local != .unknown && local != .greeting { return true }
+        return ["а ", "нет ", "давай ", "что ", "как ", "почему ", "зачем ", "кто ", "когда ",
+                "расскажи ", "поставь ", "включи ", "объясни "].contains(where: value.hasPrefix)
+    }
+
+    private func handleWakeSegment(_ text: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let phrase: String
+        if let addressed = WakeWordGate.addressedCommand(text) {
+            phrase = addressed
+            if phrase.isEmpty {
+                nameDeadline = now + 5
+                partyCapture = .followUp
+                let owner = wakeOwner
+                wakeDeadline?.cancel()
+                wakeDeadline = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled, let self, self.wakeOwner == owner else { return }
+                    self.partyCapture = .wakeReady
+                    self.clearConversation()
+                }
+                return
+            }
+            clearConversation()
+        } else if now < nameDeadline, Self.isAddressedFollowUp(text) {
+            phrase = text
+            clearConversation()
+        } else {
+            guard Self.isAddressedFollowUp(text), followUp.consume(now: now) else { return }
+            phrase = text
+        }
+        guard !state.isBusy, !phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        suspendWake()
+        if conversationDeadline <= now { conversationDeadline = now + 60 }
+        voiceTurns += 1
+        let turn = beginTurn()
+        state = .thinking
+        commandStarted = Date()
+        note("wake-addressed")
+        commandTask = Task { [weak self] in
+            guard let self, self.sessionID == turn else { return }
+            await self.quietMusic()
+            guard self.sessionID == turn, !Task.isCancelled else { return }
+            self.processPhrase(phrase)
+        }
+    }
+
     var musicAudioReport: String { audioSession.lifecycleReport }
 
     func prepareMusicAudio() {
@@ -466,6 +640,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         keepMusicStopped = false
         resumeSafe = true
         silentSuccess = false
+        continueAfterAnswer = false
         interactionTimer?.cancel()
         interactionTimer = Task { [weak self] in
             guard let self else { return }
@@ -479,6 +654,10 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     func start() {
         guard !state.isBusy else { return }
+        suspendWake()
+        clearConversation()
+        conversationDeadline = ProcessInfo.processInfo.systemUptime + 60
+        voiceTurns = 1
         let id = beginTurn()
         state = .requestingPermission
         Task { [weak self] in
@@ -542,6 +721,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     func testVoice() {
         guard !state.isBusy else { return }
+        suspendWake()
         let id = beginTurn()
         state = .thinking
         note("synthesis-test")
@@ -615,12 +795,21 @@ final class VoiceSessionCoordinator: ObservableObject {
     func cancel() { endTurn(reason: "cancelled", allowResume: true) }
 
     func handleInterruption(reason: String = "interruption") {
+        suspendWake()
+        clearConversation()
         if reason == "system-interruption" { audioSession.invalidateActivation(reason: reason) }
         endTurn(reason: reason, allowResume: false)
     }
 
     func recordRouteChange(_ reason: String, abort: Bool, deviceChanged: Bool = false) {
-        if deviceChanged { audioSession.updateRouteExpectation() }
+        if deviceChanged {
+            audioSession.updateRouteExpectation()
+            if wakeOwner != nil {
+                suspendWake()
+                clearConversation()
+                scheduleWake()
+            }
+        }
         guard state.isBusy else { return }
         note("route-change=\(reason) \(audioSession.routeReport)")
         if abort { handleInterruption(reason: "route-disconnected") }
@@ -640,6 +829,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         interactionTimer?.cancel()
         timer?.cancel()
         commandTask?.cancel()
+        aiHost?.cancel()
+        clearConversation()
         if let (command, before) = activeCommand { router?.abandon(command, before: before) }
         activeCommand = nil
         note(reason)
@@ -650,6 +841,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         recognizedText = ""
         state = allowResume ? .cancelled : .idle
         answer = allowResume ? VoiceLines.cancelled : ""
+        if allowResume { scheduleWake() }
     }
 
     private func receive(_ id: UUID, text: String, isFinal: Bool) {
@@ -688,7 +880,74 @@ final class VoiceSessionCoordinator: ObservableObject {
             }
             return
         }
-        run(intent)
+        processPhrase(text)
+    }
+
+    private func processPhrase(_ text: String) {
+        guard let aiHost, let settings = aiSettings else { run(VoiceIntentParser.parse(text)); return }
+        let route = IntentRouter.route(text)
+        if case let .local(intent) = route {
+            if intent == .nowPlaying && partyEnabled {
+                conversation.currentTrack = router?.observePlayback()?.song.map { "\($0.artist), \($0.title)" }
+                conversation.record(.person, text)
+                continueAfterAnswer = true
+            }
+            run(intent)
+            return
+        }
+        guard settings.configured else { speak(AISettings.userMessage("model-disabled")); return }
+        guard let id = sessionID, modelRequests < 3, voiceTurns <= 4,
+              ProcessInfo.processInfo.systemUptime < conversationDeadline else {
+            speak("Давай начнём новый разговор.")
+            return
+        }
+        modelRequests += 1
+        aiHost.allowsModel = true
+        conversation.currentTrack = router?.observePlayback()?.song.map { "\($0.artist), \($0.title)" }
+        var allowed: Set<AIActionKind> = [.answer, .clarify, .noAction]
+        let normalized = VoiceIntentParser.normalize(text)
+        if route == .model(.musicWish) || route == .model(.hardSearch) ||
+            ["поставь ", "включи ", "а теперь ", "нет не эту", "добавь "].contains(where: normalized.hasPrefix) {
+            allowed.formUnion([.playQuery, .queueQuery])
+        }
+        let context = conversation
+        commandTask = Task { [weak self] in
+            let outcome = await aiHost.handle(text, context: context, allowed: allowed)
+            guard let self, self.sessionID == id, !Task.isCancelled else { return }
+            self.diagnostics.commandMs = self.commandStarted.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+            switch outcome {
+            case let .model(response, plan, _):
+                self.note("ai model=\(response.modelID) latencyMs=\(response.latencyMilliseconds) \(response.usage.report)")
+                guard plan.count == 1, let action = plan.first else { self.speak(VoiceLines.unknown); return }
+                self.conversation.record(.person, text)
+                switch action {
+                case let .answer(value), let .clarify(value):
+                    self.continueAfterAnswer = true
+                    self.speak(value)
+                case let .playQuery(query): self.run(.playQuery(query))
+                case let .queueQuery(query):
+                    self.router?.resolveCatalog(query) { [weak self] result in
+                        guard let self, self.sessionID == id else { return }
+                        guard case let .resolved(track) = result, let router = self.router,
+                              case .accepted = router.perform(.enqueue(track)) else {
+                            self.continueAfterAnswer = true
+                            self.speak("Уточни название песни и исполнителя.")
+                            return
+                        }
+                        self.finishSilently()
+                    }
+                default: self.finishSilently()
+                }
+            case let .fallback(reason, _, _):
+                self.note("ai-failure=\(reason)")
+                self.speak(AISettings.userMessage(reason))
+            case .rejected:
+                self.continueAfterAnswer = true
+                self.speak("Уточни, пожалуйста, что ты хочешь.")
+            case .cancelled: return
+            case let .local(intent, _, _): self.run(intent)
+            }
+        }
     }
 
     private func run(_ intent: VoiceIntent) {
@@ -800,6 +1059,9 @@ final class VoiceSessionCoordinator: ObservableObject {
             }
             guard self.sessionID == id, !Task.isCancelled else { return }
             self.diagnostics.commandOutcome = verdict.rawValue
+            if let started = self.commandStarted {
+                self.diagnostics.commandMs = Int(Date().timeIntervalSince(started) * 1000)
+            }
             self.activeCommand = nil
             if verdict == .confirmed {
                 if startsMusic {
@@ -884,6 +1146,18 @@ final class VoiceSessionCoordinator: ObservableObject {
         release(allowResume: true, reason: error ?? "finished")
         recognizedText = ""
         state = .idle
+        if error == nil, continueAfterAnswer, partyEnabled, voiceTurns < 4 {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now < conversationDeadline {
+                conversation.record(.plusik, answer)
+                followUp.idleSeconds = min(15, conversationDeadline - now)
+                followUp.maxTurns = 4 - voiceTurns
+                followUp.open(.followUp, now: now)
+            }
+        } else {
+            clearConversation()
+        }
+        scheduleWake()
     }
 
     /// Closes a turn after an obvious music action succeeded without speaking
@@ -900,6 +1174,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         release(allowResume: true, reason: "silent-success")
         recognizedText = ""
         state = .idle
+        clearConversation()
+        scheduleWake()
     }
 
     private func failRecognition(_ error: SpeechRecognitionError) {

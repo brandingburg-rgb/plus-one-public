@@ -1,4 +1,14 @@
 import XCTest
+
+final class LiveWakeAddressTests: XCTestCase {
+    func testAddressPreservesCommandAndNeverMatchesMidSentenceOrSimilarWord() {
+        XCTAssertEqual(WakeWordGate.addressedCommand("Эй, Плюсик, что сейчас играет?"), "что сейчас играет?")
+        XCTAssertEqual(WakeWordGate.addressedCommand("Плюсик."), "")
+        XCTAssertEqual(WakeWordGate.addressedCommand("Плюсик, он сказал «пауза»"), "он сказал «пауза»")
+        XCTAssertNil(WakeWordGate.addressedCommand("Это Плюсик, следующая песня"))
+        XCTAssertNil(WakeWordGate.addressedCommand("Плюсики, пауза"))
+    }
+}
 @testable import PlusOne
 
 @MainActor

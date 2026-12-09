@@ -436,6 +436,18 @@ final class MusicQueueTests: XCTestCase {
 }
 
 final class SmartMusicFlowTests: XCTestCase {
+    func testSerializedTalkIsExcludedWithoutRejectingPartTitles() {
+        let series = "Аркадий Романов. «Это было в России: музыка 2010-х от кальян-рэпа до постпанка». Часть "
+        let rows = [6, 10, 11].enumerated().map { index, part in
+            CatalogTrack(albumID: 1, trackID: [147640039, 147640043, 147640044][index],
+                         title: series + String(part), artist: "Аркадий Романов, Петр Коврижных")
+        }
+        let music = CatalogTrack(albumID: 2, trackID: 8, title: "Suite: Part 2", artist: "Fixture Band")
+        XCTAssertEqual(CatalogContent.spokenSeries(in: rows + [music]), Set(rows.map(\.trackID)))
+        XCTAssertEqual(MusicRecommender.recommend(from: rows + [music], excluding: [], recentArtists: [],
+                                                  favoriteArtists: [], limit: 4).map(\.trackID), [8])
+        XCTAssertNotNil(rows.first?.reference)
+    }
     func testCatalogSpeechTypesAndConservativeFallback() {
         let explicitTypes: [(String, CatalogContent)] = [
             ("audiobook", .audiobook), ("podcast", .podcast), ("lecture", .lecture), ("other", .other),

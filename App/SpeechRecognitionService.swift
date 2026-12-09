@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import CoreMedia
 
 // MARK: - Speech recognition
 //
@@ -41,6 +42,9 @@ struct SpeechDiagnostics: Equatable {
 
 @MainActor
 protocol SpeechRecognizing: AnyObject {
+    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+                   failure: @escaping () -> Void) async throws
+    func stopWake()
     func setEngineCheckpoint(_ checkpoint: @escaping (String) -> Void)
     var onTranscript: ((UUID, String, Bool) -> Void)? { get set }
     var onError: ((UUID, SpeechRecognitionError) -> Void)? { get set }
@@ -59,6 +63,9 @@ protocol SpeechRecognizing: AnyObject {
 }
 
 extension SpeechRecognizing {
+    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+                   failure: @escaping () -> Void) async throws { throw SpeechRecognitionError.onDeviceUnavailable }
+    func stopWake() {}
     func setEngineCheckpoint(_ checkpoint: @escaping (String) -> Void) {}
 }
 
@@ -75,6 +82,8 @@ final class SpeechRecognitionService: SpeechRecognizing {
     private var sessionID: UUID?
     private var finalized = false
     private var tapInstalled = false
+    private var wakePipeline: AnyObject?
+    private var wakeID: UUID?
 
     private(set) var diagnostics = SpeechDiagnostics()
     var onTranscript: ((UUID, String, Bool) -> Void)?
@@ -123,7 +132,7 @@ final class SpeechRecognitionService: SpeechRecognizing {
     }
 
     func start(sessionID: UUID) throws {
-        guard self.sessionID == nil else { throw SpeechRecognitionError.audioEngine }
+        guard self.sessionID == nil, wakeID == nil else { throw SpeechRecognitionError.audioEngine }
         guard let recognizer, recognizer.isAvailable else {
             throw SpeechRecognitionError.recognizerUnavailable
         }
@@ -191,6 +200,55 @@ final class SpeechRecognitionService: SpeechRecognizing {
             }
         }
         diagnostics.recognitionTaskActive = true
+    }
+
+    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+                   failure: @escaping () -> Void) async throws {
+        guard #available(iOS 26.0, *), sessionID == nil, wakeID == nil else {
+            throw SpeechRecognitionError.onDeviceUnavailable
+        }
+        let id = UUID()
+        wakeID = id
+        do {
+            _ = try await requestMicrophone()
+            let pipeline = try await LocalWakeTranscription.make(module: module)
+            guard wakeID == id, !Task.isCancelled else { pipeline.stop(); throw CancellationError() }
+            wakePipeline = pipeline
+            pipeline.run(result: { [weak self] text, final in
+                guard self?.wakeID == id else { return }
+                result(text, final)
+            }, failure: { [weak self] in
+                guard self?.wakeID == id else { return }
+                self?.stopWake()
+                failure()
+            })
+            let input = audioEngine.inputNode
+            let hardware = input.outputFormat(forBus: 0)
+            guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw SpeechRecognitionError.audioEngine }
+            let sink = try pipeline.sink(hardware: hardware)
+            input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { buffer, _ in
+                sink.append(buffer)
+            }
+            tapInstalled = true
+            diagnostics.tapInstalled = true
+            audioEngine.prepare()
+            try audioEngine.start()
+            diagnostics.engineRunning = true
+            diagnostics.recognitionTaskActive = true
+            diagnostics.mode = "wake-on-device"
+        } catch {
+            if wakeID == id { stopWake() }
+            throw error
+        }
+    }
+
+    func stopWake() {
+        guard wakeID != nil else { return }
+        wakeID = nil
+        resetEngine()
+        if #available(iOS 26.0, *), let pipeline = wakePipeline as? LocalWakeTranscription { pipeline.stop() }
+        wakePipeline = nil
+        diagnostics.recognitionTaskActive = false
     }
 
     func stop() {
@@ -274,5 +332,127 @@ final class SpeechRecognitionService: SpeechRecognizing {
         case .notDetermined: diagnostics.speech = "notDetermined"; return false
         @unknown default: diagnostics.speech = "unknown"; return false
         }
+    }
+}
+
+@available(iOS 26.0, *)
+private final class WakePCMSink: @unchecked Sendable {
+    private let format: AVAudioFormat
+    private let converter: AVAudioConverter
+    private let output: AsyncStream<AnalyzerInput>.Continuation
+
+    init(hardware: AVAudioFormat, format: AVAudioFormat,
+         output: AsyncStream<AnalyzerInput>.Continuation) throws {
+        guard let converter = AVAudioConverter(from: hardware, to: format) else {
+            throw SpeechRecognitionError.audioEngine
+        }
+        self.format = format
+        self.converter = converter
+        self.output = output
+    }
+
+    // Only the serial input tap uses the converter. Each yielded buffer
+    // belongs to a bounded stream and never aliases the hardware buffer.
+    func append(_ input: AVAudioPCMBuffer) {
+        guard input.frameLength > 0 else { return }
+        let count = ceil(Double(input.frameLength) * format.sampleRate / input.format.sampleRate) + 64
+        guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { return }
+        var fed = false
+        let status = converter.convert(to: converted, error: nil) { _, state in
+            state.pointee = fed ? .noDataNow : .haveData
+            if fed { return nil }
+            fed = true
+            return input
+        }
+        guard status != .error, converted.frameLength > 0 else { return }
+        if case .dropped = output.yield(AnalyzerInput(buffer: converted)) {
+            // A missing PCM span could splice unrelated words into a command.
+            // Fail closed on backlog and release the microphone.
+            output.finish()
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+@MainActor
+private final class LocalWakeTranscription {
+    private let analyzer: SpeechAnalyzer
+    private let format: AVAudioFormat
+    private let stream = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(24))
+    private let consume: (@escaping (String, Bool) -> Void) async throws -> Void
+    private var analysis: Task<Void, Never>?
+    private var results: Task<Void, Never>?
+
+    private init(analyzer: SpeechAnalyzer, format: AVAudioFormat,
+                 consume: @escaping (@escaping (String, Bool) -> Void) async throws -> Void) {
+        self.analyzer = analyzer
+        self.format = format
+        self.consume = consume
+    }
+
+    static func make(module: WakeWordModule) async throws -> LocalWakeTranscription {
+        let modules: [any SpeechModule]
+        let consume: (@escaping (String, Bool) -> Void) async throws -> Void
+        if module == .dictation {
+            guard let installed = await DictationTranscriber.installedLocales.first(where: {
+                $0.identifier.hasPrefix("ru")
+            }) else { throw SpeechRecognitionError.onDeviceUnavailable }
+            let preset = DictationTranscriber.Preset.progressiveShortDictation
+            let transcriber = DictationTranscriber(locale: installed, contentHints: preset.contentHints,
+                transcriptionOptions: preset.transcriptionOptions, reportingOptions: preset.reportingOptions,
+                attributeOptions: preset.attributeOptions)
+            modules = [transcriber]
+            consume = { emit in
+                for try await item in transcriber.results { emit(String(item.text.characters), item.isFinal) }
+            }
+        } else {
+            guard SpeechTranscriber.isAvailable,
+                  let installed = await SpeechTranscriber.installedLocales.first(where: {
+                      $0.identifier.hasPrefix("ru")
+                  }) else { throw SpeechRecognitionError.onDeviceUnavailable }
+            let transcriber = SpeechTranscriber(locale: installed, preset: .progressiveTranscription)
+            modules = [transcriber]
+            consume = { emit in
+                for try await item in transcriber.results { emit(String(item.text.characters), item.isFinal) }
+            }
+        }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
+            throw SpeechRecognitionError.audioEngine
+        }
+        let analyzer = SpeechAnalyzer(modules: modules)
+        try await analyzer.prepareToAnalyze(in: format)
+        return LocalWakeTranscription(analyzer: analyzer, format: format, consume: consume)
+    }
+
+    func sink(hardware: AVAudioFormat) throws -> WakePCMSink {
+        try WakePCMSink(hardware: hardware, format: format, output: stream.continuation)
+    }
+
+    func run(result: @escaping (String, Bool) -> Void, failure: @escaping () -> Void) {
+        let analyzer = self.analyzer
+        let input = stream.stream
+        analysis = Task {
+            do { try await analyzer.start(inputSequence: input) }
+            catch { if !Task.isCancelled { failure() } }
+        }
+        let consume = self.consume
+        results = Task {
+            do { try await consume(result) } catch {}
+            if !Task.isCancelled { failure() }
+        }
+        stream.continuation.onTermination = { @Sendable reason in
+            if case .finished = reason {
+                Task { @MainActor in failure() }
+            }
+        }
+    }
+
+    func stop() {
+        analysis?.cancel()
+        results?.cancel()
+        stream.continuation.onTermination = nil
+        stream.continuation.finish()
+        let analyzer = self.analyzer
+        Task { await analyzer.cancelAndFinishNow() }
     }
 }

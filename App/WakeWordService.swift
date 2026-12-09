@@ -129,6 +129,14 @@ struct WakeWordGate {
     /// parser does, so "Плюсик," and "плюсик" behave the same.
     static let name = "плюсик"
 
+    /// Preserve quotations and names for the intent parser. A greeting before
+    /// the name is allowed, while a mid-sentence mention is ignored.
+    static func addressedCommand(_ phrase: String) -> String? {
+        let pattern = #"(?i)^\s*(?:эй[\s,!]+)?плюсик(?![\p{L}\p{N}_-])[\s,:.!?—–]*"#
+        guard let prefix = phrase.range(of: pattern, options: .regularExpression) else { return nil }
+        return String(phrase[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// True when a recognized phrase begins with the wake name.
     static func startsWithName(_ phrase: String) -> Bool {
         let text = VoiceIntentParser.normalize(phrase)
@@ -339,6 +347,7 @@ final class WakeWordDiagnosticStore: ObservableObject {
     @Published private(set) var diagnostics = WakeWordDiagnostics()
     @Published private(set) var enabled = false
     @Published private(set) var lastActivation = "—"
+    var onModeChange: ((Bool) -> Void)?
 
     private let service: WakeWordListening
     private var observeTask: Task<Void, Never>?
@@ -372,12 +381,12 @@ final class WakeWordDiagnosticStore: ObservableObject {
                 return
             }
             enabled = true
-            diagnostics.note = "включено: слушаю только имя (этап 1, только на переднем плане)"
-            service.start()
+            diagnostics.note = "Режим вечеринки включён. Состояние микрофона показано отдельно."
+            if let onModeChange { onModeChange(true) } else { service.start() }
         } else {
             enabled = false
             diagnostics.note = "выключено"
-            service.stop()
+            if let onModeChange { onModeChange(false) } else { service.stop() }
         }
     }
 

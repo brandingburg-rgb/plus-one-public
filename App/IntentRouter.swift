@@ -92,6 +92,8 @@ enum IntentRouter {
             // A named request still runs the real catalog search first; only a
             // mood/wish is handed to the model.
             if looksLikeWish(query) { return .model(.musicWish) }
+            if text.range(of: #"\b(?:песню|трек|саундтрек)\b.*\bиз\s+(?:фильма|сериала|игры|восьмой мили)"#,
+                          options: .regularExpression) != nil { return .model(.hardSearch) }
             if distinctControlCount(text) > 1 { return .model(.unclearIntent) }
             return .local(intent)
         case .unknown:

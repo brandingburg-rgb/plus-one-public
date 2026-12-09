@@ -150,7 +150,7 @@ enum VoiceIntentParser {
 
         let has = { (needle: String) in (" " + text + " ").contains(" " + needle + " ") }
         let hasAny = { (needles: [String]) in needles.contains(where: has) }
-        if ["отмена", "закончи разговор", "хватит", "на этом все"].contains(text) {
+        if ["отмена", "закончи разговор", "хватит", "на этом все", "помолчи", "все спасибо", "пока не надо"].contains(text) {
             return .finishConversation
         }
         if ["повтори", "повтори пожалуйста", "повтори варианты"].contains(text) { return .repeatPrompt }

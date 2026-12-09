@@ -135,7 +135,7 @@ final class AIHost {
     /// The one entry point. It never throws: every failure becomes a fallback
     /// or a rejection so the caller always has a plan to act on — except a
     /// cancellation, which honestly returns no plan at all.
-    func handle(_ phrase: String, context: ConversationContext) async -> AIHostOutcome {
+    func handle(_ phrase: String, context: ConversationContext, allowed: Set<AIActionKind> = Set(AIActionKind.allCases)) async -> AIHostOutcome {
         let route = IntentRouter.route(phrase)
         lastRoute = route.label
         switch route {
@@ -149,7 +149,7 @@ final class AIHost {
             }
             generation &+= 1
             let token = generation
-            let request = AIRequest.host(phrase, context: context)
+            let request = AIRequest.host(phrase, context: context, allowedActions: allowed)
             do {
                 let response = try await callWithTimeout(request, token: token)
                 // A newer request or a cancel superseded this result. Drop it and
