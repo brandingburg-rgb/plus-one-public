@@ -1,4 +1,5 @@
 import XCTest
+@testable import PlusOne
 
 @MainActor
 final class LiveProviderTests: XCTestCase {
@@ -74,8 +75,6 @@ final class LiveProviderTests: XCTestCase {
         XCTAssertFalse(settings.status.contains("fixture"))
     }
 }
-@testable import PlusOne
-
 @MainActor
 final class AITests: XCTestCase {
 

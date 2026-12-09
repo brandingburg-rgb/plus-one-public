@@ -188,14 +188,16 @@ final class VoiceCoordinatorTests: XCTestCase {
         let router: Router
     }
 
-    private func makeSystem(phrases: [String], endpoint: VoiceEndpoint = VoiceEndpoint()) -> System {
+    private func makeSystem(phrases: [String], endpoint: VoiceEndpoint = VoiceEndpoint(),
+                            policy: VoiceResponsePolicy = .confirming) -> System {
         let speech = MockSpeechRecognitionService(phrases: phrases)
         speech.manualFinal = true
         let synthesis = MockSpeechSynthesisService()
         synthesis.autoFinish = false
         let session = MockVoiceAudioSession()
         let router = Router()
-        let coordinator = VoiceSessionCoordinator(speech: speech, synthesis: synthesis, audioSession: session, endpoint: endpoint)
+        let coordinator = VoiceSessionCoordinator(speech: speech, synthesis: synthesis, audioSession: session,
+                                                  endpoint: endpoint, policy: policy)
         coordinator.attach(router: router)
         return System(coordinator: coordinator, speech: speech, synthesis: synthesis,
                       session: session, router: router)
@@ -580,6 +582,56 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertTrue(system.speech.isRunning)
         system.coordinator.setParty(enabled: false, foreground: true, module: .dictation)
         XCTAssertFalse(system.speech.isRunning)
+    }
+
+    func testPartyUsesRouterOnlyForAddressedComplexTurnsAndSendsFollowUpContext() async throws {
+        struct FixtureKey: AIKeyStorage {
+            func read() throws -> String? { "fixture-only" }
+            func replace(_ key: String) throws {}
+            func remove() throws {}
+        }
+        let name = "plusone.tests.voice.ai." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var requests: [[[String: String]]] = []
+        let settings = AISettings(keys: FixtureKey(), defaults: defaults, transport: { request in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            requests.append(try XCTUnwrap(json["messages"] as? [[String: String]]))
+            let outcome = #"{"kind":"answer","text":"Реплика из теста"}"#
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": outcome]]]])
+            let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                                                       httpVersion: nil, headerFields: nil))
+            return (data, response)
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        let system = makeSystem(phrases: [], policy: .silentSuccess)
+        system.coordinator.attachAI(settings)
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        system.speech.emitWake("Давайте расскажем шутку", final: true)
+        system.speech.emitWake("Плюсик, следующая песня", final: true)
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        XCTAssertEqual(count(system.router.commands) { if case .next = $0 { return true }; return false }, 1)
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertTrue(system.synthesis.spoken.isEmpty)
+
+        system.speech.emitWake("Плюсик, расскажи шутку", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertFalse(system.speech.wakeRunning)
+        system.speech.emitWake("Плюсик, расскажи шутку", final: true)
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.partyCapture == .followUp }
+        XCTAssertEqual(requests.count, 1)
+        system.speech.emitWake("А что дальше?", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.last?.filter { $0["role"] == "assistant" }.map { $0["content"] ?? "" },
+                       ["Реплика из теста"])
+        XCTAssertEqual(settings.sessionUsage.requests, 2)
     }
 
     func testPersistentSessionRespectsFailedPreparationAndInterruptions() async {

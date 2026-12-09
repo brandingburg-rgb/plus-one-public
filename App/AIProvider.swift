@@ -401,6 +401,7 @@ struct BYOKUsage: Codable {
 final class AISettings: ObservableObject {
     private let keys: AIKeyStorage
     private let defaults: UserDefaults
+    private let transport: RouterAIProvider.Transport?
     private let monthlyPrefix = "plusone.ai.usage."
     @Published private(set) var hasKey = false
     @Published var enabled: Bool { didSet { defaults.set(enabled, forKey: "plusone.ai.enabled") } }
@@ -413,9 +414,11 @@ final class AISettings: ObservableObject {
     private var checkID: UUID?
     private var checkTask: Task<Void, Never>?
 
-    init(keys: AIKeyStorage? = nil, defaults: UserDefaults = .standard) {
+    init(keys: AIKeyStorage? = nil, defaults: UserDefaults = .standard,
+         transport: RouterAIProvider.Transport? = nil) {
         self.keys = keys ?? AIKeychain()
         self.defaults = defaults
+        self.transport = transport
         enabled = defaults.bool(forKey: "plusone.ai.enabled")
         model = defaults.string(forKey: "plusone.ai.model") ?? ""
         if let data = defaults.data(forKey: monthKey) {
@@ -433,7 +436,7 @@ final class AISettings: ObservableObject {
         let provider = RouterAIProvider(credentials: { [weak self] in
             guard let self, let key = try self.keys.read() else { throw AIProviderError.notConfigured }
             return (key, self.model)
-        })
+        }, transport: transport)
         provider.onExchange = { [weak self] usage, ok in self?.record(usage, success: ok) }
         return provider
     }()

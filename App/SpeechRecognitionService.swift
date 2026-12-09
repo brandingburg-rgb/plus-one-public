@@ -5,11 +5,10 @@ import CoreMedia
 
 // MARK: - Speech recognition
 //
-// One bounded, button-driven recognition session. +ONE never listens
-// continuously: every call to `start` opens the microphone, every final result
-// or `stop`/`cancel` releases it. On-device recognition is preferred and no
-// audio is ever written to disk. Network (Apple) recognition is only used when
-// the caller explicitly allowed it after the person agreed.
+// The button-driven session and opt-in foreground wake listening share
+// one microphone tap. Wake listening always uses local speech recognition.
+// Audio stays in memory. Manual recognition can use Apple's network service
+// when the user has explicitly allowed it.
 
 enum SpeechRecognitionError: String, Error {
     case microphoneDenied
@@ -397,9 +396,12 @@ private final class LocalWakeTranscription {
             guard let installed = await DictationTranscriber.installedLocales.first(where: {
                 $0.identifier.hasPrefix("ru")
             }) else { throw SpeechRecognitionError.onDeviceUnavailable }
-            let preset = DictationTranscriber.Preset.progressiveShortDictation
+            // Use the long form for party listening. Frequent finalization
+            // lets the wake gate act on a phrase without stopping the stream.
+            let preset = DictationTranscriber.Preset.progressiveLongDictation
             let transcriber = DictationTranscriber(locale: installed, contentHints: preset.contentHints,
-                transcriptionOptions: preset.transcriptionOptions, reportingOptions: preset.reportingOptions,
+                transcriptionOptions: preset.transcriptionOptions,
+                reportingOptions: preset.reportingOptions.union([.frequentFinalization]),
                 attributeOptions: preset.attributeOptions)
             modules = [transcriber]
             consume = { emit in
