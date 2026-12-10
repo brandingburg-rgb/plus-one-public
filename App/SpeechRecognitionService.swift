@@ -39,9 +39,16 @@ struct SpeechDiagnostics: Equatable {
     var lastError = "none"
 }
 
+struct WakeSegment {
+    let text: String
+    let final: Bool
+    var start: Double? = nil
+    var end: Double? = nil
+}
+
 @MainActor
 protocol SpeechRecognizing: AnyObject {
-    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+    func startWake(module: WakeWordModule, result: @escaping (WakeSegment) -> Void,
                    failure: @escaping () -> Void) async throws
     func stopWake()
     func setEngineCheckpoint(_ checkpoint: @escaping (String) -> Void)
@@ -62,7 +69,7 @@ protocol SpeechRecognizing: AnyObject {
 }
 
 extension SpeechRecognizing {
-    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+    func startWake(module: WakeWordModule, result: @escaping (WakeSegment) -> Void,
                    failure: @escaping () -> Void) async throws { throw SpeechRecognitionError.onDeviceUnavailable }
     func stopWake() {}
     func setEngineCheckpoint(_ checkpoint: @escaping (String) -> Void) {}
@@ -201,7 +208,7 @@ final class SpeechRecognitionService: SpeechRecognizing {
         diagnostics.recognitionTaskActive = true
     }
 
-    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+    func startWake(module: WakeWordModule, result: @escaping (WakeSegment) -> Void,
                    failure: @escaping () -> Void) async throws {
         guard #available(iOS 26.0, *), sessionID == nil, wakeID == nil else {
             throw SpeechRecognitionError.onDeviceUnavailable
@@ -213,9 +220,9 @@ final class SpeechRecognitionService: SpeechRecognizing {
             let pipeline = try await LocalWakeTranscription.make(module: module)
             guard wakeID == id, !Task.isCancelled else { pipeline.stop(); throw CancellationError() }
             wakePipeline = pipeline
-            try await pipeline.run(result: { [weak self] text, final in
+            try await pipeline.run(result: { [weak self] segment in
                 guard self?.wakeID == id else { return }
-                result(text, final)
+                result(segment)
             }, failure: { [weak self] in
                 guard self?.wakeID == id else { return }
                 self?.stopWake()
@@ -383,11 +390,11 @@ private final class LocalWakeTranscription {
     private let analyzer: SpeechAnalyzer
     private let format: AVAudioFormat
     private let stream = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(24))
-    private let consume: (@escaping (String, Bool) -> Void) async throws -> Void
+    private let consume: (@escaping (WakeSegment) -> Void) async throws -> Void
     private var results: Task<Void, Never>?
 
     private init(analyzer: SpeechAnalyzer, format: AVAudioFormat,
-                 consume: @escaping (@escaping (String, Bool) -> Void) async throws -> Void) {
+                 consume: @escaping (@escaping (WakeSegment) -> Void) async throws -> Void) {
         self.analyzer = analyzer
         self.format = format
         self.consume = consume
@@ -395,7 +402,7 @@ private final class LocalWakeTranscription {
 
     static func make(module: WakeWordModule) async throws -> LocalWakeTranscription {
         let modules: [any SpeechModule]
-        let consume: (@escaping (String, Bool) -> Void) async throws -> Void
+        let consume: (@escaping (WakeSegment) -> Void) async throws -> Void
         if module == .dictation {
             guard let installed = await DictationTranscriber.installedLocales.first(where: {
                 $0.identifier.hasPrefix("ru")
@@ -409,7 +416,7 @@ private final class LocalWakeTranscription {
                 attributeOptions: preset.attributeOptions)
             modules = [transcriber]
             consume = { emit in
-                for try await item in transcriber.results { emit(String(item.text.characters), item.isFinal) }
+                for try await item in transcriber.results { emit(WakeSegment(text: String(item.text.characters), final: item.isFinal, start: item.range.start.seconds, end: item.range.end.seconds)) }
             }
         } else {
             guard SpeechTranscriber.isAvailable,
@@ -419,7 +426,7 @@ private final class LocalWakeTranscription {
             let transcriber = SpeechTranscriber(locale: installed, preset: .progressiveTranscription)
             modules = [transcriber]
             consume = { emit in
-                for try await item in transcriber.results { emit(String(item.text.characters), item.isFinal) }
+                for try await item in transcriber.results { emit(WakeSegment(text: String(item.text.characters), final: item.isFinal, start: item.range.start.seconds, end: item.range.end.seconds)) }
             }
         }
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) else {
@@ -434,7 +441,7 @@ private final class LocalWakeTranscription {
         try WakePCMSink(hardware: hardware, format: format, output: stream.continuation)
     }
 
-    func run(result: @escaping (String, Bool) -> Void, failure: @escaping @MainActor () -> Void) async throws {
+    func run(result: @escaping (WakeSegment) -> Void, failure: @escaping @MainActor () -> Void) async throws {
         try await analyzer.start(inputSequence: stream.stream)
         try Task.checkCancellation()
         let consume = self.consume

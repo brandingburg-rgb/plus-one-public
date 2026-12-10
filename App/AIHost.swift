@@ -151,7 +151,9 @@ final class AIHost {
             let token = generation
             var request = AIRequest.host(phrase, context: context, allowedActions: allowed)
             if allowed.contains(.musicSelection) && !allowed.contains(.playQuery) {
-                request.maxCompletionTokens = 512
+                request.maxCompletionTokens = 768
+            } else if reason == .conversation || reason == .contextual {
+                request.maxCompletionTokens = 384
             }
             do {
                 let response = try await callWithTimeout(request, token: token)

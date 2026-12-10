@@ -8,6 +8,38 @@ import Foundation
 // phrase stays `.unknown`, and a track request carries only the person's own
 // words so the existing `CatalogSearch`/`MusicCommand` layer decides the match.
 
+enum MusicGainCommand: Equatable {
+    case adjust(Int), set(Int), mute, unmute
+
+    static func parse(_ phrase: String) -> Self? {
+        guard !phrase.contains("«"), !phrase.contains("»"), !phrase.contains("\"") else { return nil }
+        let text = VoiceIntentParser.normalize(phrase)
+        if let value = text.split(separator: " ").last.flatMap({ Int($0) }),
+           text == "громкость \(value)", (0...100).contains(value) { return .set(value) }
+        if text.range(of: #"^громкость [0-9]{1,3} процент(?:а|ов)?$"#, options: .regularExpression) != nil,
+           let value = text.split(separator: " ").dropFirst().first.flatMap({ Int($0) }),
+           (0...100).contains(value) { return .set(value) }
+        switch text {
+        case "громче", "сделай громче", "погромче", "музыку погромче", "вот эта нормальная погромче": return .adjust(10)
+        case "тише", "сделай тише", "потише", "музыку потише": return .adjust(-10)
+        case "немного громче": return .adjust(5)
+        case "немного тише": return .adjust(-5)
+        case "без звука": return .mute
+        case "верни звук": return .unmute
+        default: return nil
+        }
+    }
+
+    func target(current: Int, audible: Int) -> Int {
+        switch self {
+        case let .adjust(delta): return min(100, max(0, current + delta))
+        case let .set(value): return min(100, max(0, value))
+        case .mute: return 0
+        case .unmute: return current > 0 ? current : min(100, max(1, audible))
+        }
+    }
+}
+
 enum VoiceIntent: Equatable {
     case greeting
     case playMusic
@@ -150,7 +182,7 @@ enum VoiceIntentParser {
 
         let has = { (needle: String) in (" " + text + " ").contains(" " + needle + " ") }
         let hasAny = { (needles: [String]) in needles.contains(where: has) }
-        if ["отмена", "закончи разговор", "хватит", "на этом все", "помолчи", "все спасибо", "пока не надо"].contains(text) {
+        if ["отмена", "закончи разговор", "хватит", "на этом все", "помолчи", "все спасибо", "пока не надо", "отдыхай"].contains(text) {
             return .finishConversation
         }
         if ["повтори", "повтори пожалуйста", "повтори варианты"].contains(text) { return .repeatPrompt }
@@ -180,7 +212,8 @@ enum VoiceIntentParser {
         }
 
         if hasAny(["что играет", "что сейчас играет", "какая песня", "какой трек",
-                   "что за песня", "что за трек", "что включено"]) {
+                   "что за песня", "что за трек", "что включено"]) ||
+            ["а кто ее поет", "кто ее поет", "кто поет"].contains(text) {
             return .nowPlaying
         }
 
@@ -201,7 +234,7 @@ enum VoiceIntentParser {
         if hasAny(pauseMarkers) { return .pause }
 
         if hasAny(["следующий трек", "следующая песня", "следующую песню", "следующую композицию"]) ||
-            ["дальше", "следующий", "следующая"].contains(text) {
+            ["дальше", "нет дальше", "еще дальше", "следующий", "следующая"].contains(text) {
             return .next
         }
 

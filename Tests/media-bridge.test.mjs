@@ -60,6 +60,27 @@ function player(pathname = '/iframe/album/123', playButtons = [], rowButtons = [
     };
 }
 
+test('changing the music base while ducked restores the new base and survives a new element', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const first = Object.assign(new MediaElement(), { volume: 1, paused: false, currentTime: 42 });
+    send('playing', first);
+    assert.equal(run('music-gain', 80), true);
+    run('duck-begin', [1, 15]);
+    elapse(350);
+    assert.equal(run('music-gain', 60), true);
+    assert.ok(Math.abs(first.volume - 0.09) < 1e-6);
+    run('duck-end', 1);
+    elapse(550);
+    assert.equal(first.volume, 0.6);
+    const second = Object.assign(new MediaElement(), { volume: 1, paused: false, currentTime: 1 });
+    send('playing', second);
+    assert.equal(second.volume, 0.6);
+    assert.equal(run('music-gain', 101), false);
+    assert.equal(run('music-gain', 0), true);
+    assert.equal(second.volume, 0);
+    assert.equal(second.paused, false);
+});
+
 for (const [base, percent, target] of [[1, 20, 0.2], [0.8, 20, 0.16], [1, 15, 0.15],
                                       [1, 10, 0.1], [1, 40, 0.4], [0.8, 40, 0.32], [0.5, 40, 0.2]]) {
     test(`ducking preserves baseline ${base} across repeated capture and restores it`, () => {

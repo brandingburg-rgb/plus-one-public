@@ -648,8 +648,14 @@ final class VoiceCoordinatorTests: XCTestCase {
         await waitUntil { system.coordinator.partyCapture == .wakeReady }
         system.speech.emitWake("Давайте расскажем шутку", final: true)
         system.speech.emitWake("Плюсик, следующая песня", final: true)
-        await waitUntil { system.coordinator.partyCapture == .wakeReady }
-        XCTAssertEqual(count(system.router.commands) { if case .next = $0 { return true }; return false }, 1)
+        await waitUntil { system.coordinator.partyCapture == .followUp }
+        let firstDialog = system.coordinator.diagnostics.conversationID
+        for phrase in ["Нет, дальше", "Ещё дальше", "Следующая песня", "Следующий трек"] {
+            system.speech.emitWake(phrase, final: true)
+            await waitUntil { system.coordinator.partyCapture == .followUp }
+            XCTAssertEqual(system.coordinator.diagnostics.conversationID, firstDialog)
+        }
+        XCTAssertEqual(count(system.router.commands) { if case .next = $0 { return true }; return false }, 5)
         XCTAssertTrue(requests.isEmpty)
         XCTAssertTrue(system.synthesis.spoken.isEmpty)
 
@@ -683,6 +689,25 @@ final class VoiceCoordinatorTests: XCTestCase {
         system.speech.emitWake("Всё, спасибо", final: true)
         await waitUntil { system.coordinator.partyCapture == .wakeReady }
         XCTAssertEqual(requests.count, 6)
+    }
+
+    func testFinalWakeRecoveryRequiresSameAudioAndExactLocalAction() {
+        let partial = WakeSegment(text: "Плюсик, следующая песня", final: false, start: 1, end: 2)
+        XCTAssertTrue(VoiceSessionCoordinator.recoverFinal(.init(text: "Следующая песня", final: true, start: 1.05, end: 2.1), from: partial))
+        XCTAssertFalse(VoiceSessionCoordinator.recoverFinal(.init(text: "Следующая песня", final: false, start: 1, end: 2), from: partial))
+        XCTAssertFalse(VoiceSessionCoordinator.recoverFinal(.init(text: "Следующая песня", final: true, start: 3, end: 4), from: partial))
+        XCTAssertFalse(VoiceSessionCoordinator.recoverFinal(.init(text: "Мы обсуждали следующую песню", final: true, start: 1, end: 2), from: partial))
+        let cloud = WakeSegment(text: "Плюсик, расскажи шутку", final: false, start: 1, end: 2)
+        XCTAssertFalse(VoiceSessionCoordinator.recoverFinal(.init(text: "Расскажи шутку", final: true, start: 1, end: 2), from: cloud))
+    }
+
+    func testMusicGainUsesBoundedLocalSteps() {
+        XCTAssertEqual(MusicGainCommand.parse("Громче")?.target(current: 94, audible: 94), 100)
+        XCTAssertEqual(MusicGainCommand.parse("Немного тише")?.target(current: 40, audible: 40), 35)
+        XCTAssertEqual(MusicGainCommand.parse("Громкость 50 процентов")?.target(current: 40, audible: 40), 50)
+        XCTAssertEqual(MusicGainCommand.parse("Верни звук")?.target(current: 0, audible: 35), 35)
+        XCTAssertNil(MusicGainCommand.parse("Громкость 110 процентов"))
+        XCTAssertNil(MusicGainCommand.parse("Он сказал громче"))
     }
 
     func testPersistentSessionRespectsFailedPreparationAndInterruptions() async {

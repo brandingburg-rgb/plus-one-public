@@ -11,9 +11,9 @@ import Foundation
 final class MockSpeechRecognitionService: SpeechRecognizing {
     var wakeError: SpeechRecognitionError?
     private(set) var wakeRunning = false
-    private var wakeResult: ((String, Bool) -> Void)?
+    private var wakeResult: ((WakeSegment) -> Void)?
 
-    func startWake(module: WakeWordModule, result: @escaping (String, Bool) -> Void,
+    func startWake(module: WakeWordModule, result: @escaping (WakeSegment) -> Void,
                    failure: @escaping () -> Void) async throws {
         if let wakeError { throw wakeError }
         guard !isRunning else { throw SpeechRecognitionError.audioEngine }
@@ -26,7 +26,7 @@ final class MockSpeechRecognitionService: SpeechRecognizing {
         wakeResult = nil
     }
 
-    func emitWake(_ text: String, final: Bool) { wakeResult?(text, final) }
+    func emitWake(_ text: String, final: Bool, start: Double? = nil, end: Double? = nil) { wakeResult?(WakeSegment(text: text, final: final, start: start, end: end)) }
 
     /// Phrases delivered in order; the last one repeats.
     private let phrases: [String]

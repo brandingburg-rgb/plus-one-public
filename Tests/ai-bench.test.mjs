@@ -60,8 +60,8 @@ test('percentile returns a nearest-rank value', () => {
   assert.equal(percentile([10, 20, 30, 40, 50], 95), 50);
 });
 
-test('the scenario fixture is well-formed and has 30-50 unique ids', () => {
-  assert.ok(SCENARIOS.length >= 30 && SCENARIOS.length <= 50, `expected 30-50 scenarios, got ${SCENARIOS.length}`);
+test('the scenario fixture is well-formed and has at least 80 unique ids', () => {
+  assert.ok(SCENARIOS.length >= 80, `expected at least 80 scenarios, got ${SCENARIOS.length}`);
   assert.equal(new Set(SCENARIO_IDS).size, SCENARIO_IDS.length, 'ids must be unique');
   for (const scenario of SCENARIOS) {
     assert.ok(scenario.phrase !== undefined, `${scenario.id} has a phrase`);

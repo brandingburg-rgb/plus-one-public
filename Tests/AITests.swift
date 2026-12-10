@@ -34,6 +34,23 @@ final class LiveProviderTests: XCTestCase {
         XCTAssertEqual(reply.usage, .zero)
     }
 
+    func testRouterAIUnwrapsOneFenceAndRejectsExtraActionFields() async throws {
+        let answer = #"{"kind":"answer","text":"Обычный ответ"}"#
+        XCTAssertEqual(RouterAIProvider.planJSON("```json\n" + answer + "\n```"), answer)
+        XCTAssertNil(RouterAIProvider.planJSON("Преамбула\n```json\n" + answer + "\n```"))
+        XCTAssertNil(RouterAIProvider.planJSON(#"{"kind":"answer""#))
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { request in
+            try self.answer(#"{"kind":"answer","text":"Реплика","query":"Синтетический трек","url":"https://example.invalid/"}"#,
+                            at: XCTUnwrap(request.url))
+        })
+        do {
+            _ = try await provider.respond(to: .host("Расскажи историю", allowedActions: [.answer]))
+            XCTFail("Unexpected extra fields were accepted")
+        } catch {
+            XCTAssertEqual(error as? AIProviderError, .invalidResponse)
+        }
+    }
+
     func testRouterAIRejectsAuthorizationRateLimitMalformedAndUnknownAction() async throws {
         let cases: [(Int, String, AIProviderError)] = [
             (401, "unused", .authorization),

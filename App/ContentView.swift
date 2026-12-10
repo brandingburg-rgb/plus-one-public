@@ -331,10 +331,24 @@ struct MusicRecommender {
             for candidate in candidates { _ = accept(candidate, respectArtistGuard: false) }
         }
 
-        return ranked
-            .sorted { $0.1 > $1.1 }
-            .prefix(limit)
-            .map(\.0)
+        var remaining = ranked.sorted { $0.1 > $1.1 }.map(\.0)
+        if queryArtist != nil { return Array(remaining.prefix(limit)) }
+        func primaryArtist(_ track: CatalogTrack) -> String {
+            normalize(track.creditedArtists.first ?? track.artist)
+        }
+        var selected: [CatalogTrack] = []
+        var counts: [String: Int] = [:]
+        var lastArtist = recentArtists.first.map(normalize)
+        while !remaining.isEmpty && selected.count < limit {
+            let diversity = remaining.indices.filter { primaryArtist(remaining[$0]) != lastArtist }
+            let index = diversity.min { (counts[primaryArtist(remaining[$0])] ?? 0) < (counts[primaryArtist(remaining[$1])] ?? 0) }
+            let next = remaining.remove(at: index ?? 0)
+            let artist = primaryArtist(next)
+            counts[artist, default: 0] += 1
+            lastArtist = artist
+            selected.append(next)
+        }
+        return selected
     }
 }
 
@@ -490,8 +504,8 @@ struct SmartFlow {
     }
 
     /// Aim for this many automatic tracks; top up when the reserve runs low.
-    static let reserveTarget = 4
-    static let reserveLow = 2
+    static let reserveTarget = 6
+    static let reserveLow = 3
     /// Bounded automatic search attempts before +ONE reports an honest stop.
     static let attemptLimit = 4
 
@@ -744,7 +758,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6.2 · поиск",
+            "+ONE v10.6.3 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -1441,6 +1455,18 @@ final class OneMusicLoginTest:
     private var duckingSerial = 0
     private(set) var duckingLease: Int?
     private var duckingPercent: Int?
+    private var preferredMusicGain: Int?
+
+    func setMusicGain(_ value: Int, completion: ((Bool) -> Void)? = nil) {
+        preferredMusicGain = min(100, max(0, value))
+        guard isWidget else { completion?(false); return }
+        let document = generation
+        web.evaluateJavaScript("window.__plusOneMediaProbe?.run('music-gain', \(musicGainSeed))") { [weak self] result, _ in
+            completion?(self?.generation == document && (result as? Bool == true))
+        }
+    }
+
+    private var musicGainSeed: String { preferredMusicGain.map(String.init) ?? "null" }
 
     func reserveDuckingLease(percent: Int) -> Int {
         duckingSerial += 1
@@ -1719,6 +1745,7 @@ final class OneMusicLoginTest:
       let duckEnabled = false;
       let duckTimer = null;
       let duckEntry = null;
+      let musicGain = { base: null };
       let duckReport = { status: 'idle' };
       const lastMediaPause = new WeakMap();
       const voiceDocument = Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -1771,6 +1798,26 @@ final class OneMusicLoginTest:
         entry.from = entry.last;
         duckReport.status = transfer ? 'ducked' : 'fading-down';
         tickDucking();
+      }
+
+      function setMusicGain(value) {
+        if (!Number.isInteger(value) || value < 0 || value > 100) return false;
+        musicGain.base = value / 100;
+        const media = activeMedia;
+        if (!media || media.ended) return false;
+        const entry = duckEntry?.media === media ? duckEntry : null;
+        if (entry) {
+          const effective = musicGain.base * (duckEnabled ? duckingFactor : 1);
+          if (!writeDuckVolume(entry, effective)) return false;
+          entry.base = musicGain.base;
+          entry.from = entry.target = effective;
+          duckReport.base = entry.base;
+          return true;
+        }
+        try {
+          media.volume = musicGain.base;
+          return volumeMatches(media.volume, musicGain.base);
+        } catch (_) { return false; }
       }
 
       function tickDucking() {
@@ -1873,9 +1920,11 @@ final class OneMusicLoginTest:
         if (!mediaStarted.has(media)) {
           mediaStarted.set(media, { time: Date.now(), title: meta?.title, artist: meta?.artist });
         }
+        const changedMedia = activeMedia !== media;
         activeMedia = media;
         activeMetadata = meta?.title && meta?.artist ? { title: meta.title, artist: meta.artist } : null;
         if (!activeMediaIDs.has(media)) activeMediaIDs.set(media, ++activeMediaSerial);
+        if (changedMedia && musicGain.base !== null) setMusicGain(Math.round(musicGain.base * 100));
         attachDucking(media, duckEntry !== null || duckReport.status === 'no-element');
       }
       function seeking(event) {
@@ -2148,6 +2197,7 @@ final class OneMusicLoginTest:
       function run(action, seek) {
 
         if (action.startsWith('duck-')) return musicDucking(action.slice(5), seek);
+        if (action === 'music-gain') return setMusicGain(seek);
         if (action === 'voice-sample' || action === 'voice-resume') {
           const current = snapshot();
           const result = { document: voiceDocument, media: current.mediaIdentity, seconds: current.mediaSeconds,
@@ -3041,6 +3091,8 @@ final class OneMusicLoginTest:
           }
 
           const duckingSeed = \#(duckingSeed);
+          const musicGainSeed = \#(musicGainSeed);
+          if (musicGainSeed !== null) window.__plusOneMediaProbe.run('music-gain', musicGainSeed);
           if (duckingSeed) window.__plusOneMediaProbe.run('duck-begin', duckingSeed);
 
           return JSON.stringify(
@@ -4981,6 +5033,7 @@ enum MusicCommand {
     case seekTo(Double)
     case setTrackPreference(liked: Bool)
     case volume
+    case musicGain(MusicGainCommand)
     case screen(OneScreen)
     case like
     case dislike
@@ -5092,6 +5145,11 @@ struct ContentView: View, MusicCommandHandling {
 
     @StateObject private var karaoke: KaraokeStore
     @StateObject private var voice: VoiceSessionCoordinator
+    @State private var diagnosticConditions: DiagnosticTimeline.Conditions = .near
+    @State private var diagnosticFile: URL?
+    @State private var sharingDiagnostics = false
+    @State private var diagnosticExportFailed = false
+    @State private var diagnosticLaunchTime: Double?
     @State private var entertainment = EntertainmentEngine()
     @AppStorage("plusone.games.finished") private var gamesFinished = 0
     @State private var voiceRouter = VoiceCommandBridge()
@@ -5104,6 +5162,8 @@ struct ContentView: View, MusicCommandHandling {
     @AppStorage("plusone.experimentalMusicDucking") private var experimentalMusicDucking = true
     @AppStorage("plusone.persistentAudioSession") private var persistentAudioSession = true
     @AppStorage("plusone.musicDuckingPercent") private var musicDuckingPercent = 20
+    @AppStorage("plusone.music.baseGain") private var musicBaseGain = 100
+    @AppStorage("plusone.music.lastAudibleGain") private var lastAudibleGain = 100
     @State private var skipDislikedAfterVoice = false
     @State private var voiceRecovering = false
     @State private var voiceRecoveryOwner: UUID?
@@ -5337,7 +5397,8 @@ struct ContentView: View, MusicCommandHandling {
         let spoken = CatalogContent.spokenSeries(in: candidates)
         autoReserve.removeAll { spoken.contains($0.track.trackID) }
         pruneExcludedReserve()
-        let queryArtist = activeMusicTheme == nil ? flow.queryDetail?.artist : nil
+        let queryArtist = activeMusicTheme?.kind == .artist ? activeMusicTheme?.label :
+            (activeMusicTheme == nil ? flow.queryDetail?.artist : nil)
         var counts: [CatalogContent: Int] = [:]
         var heuristic = 0
         let music = candidates.filter { candidate in
@@ -5358,10 +5419,11 @@ struct ContentView: View, MusicCommandHandling {
         let unavailable = allowed.filter {
             !blocked.contains($0.trackID) && !MusicRecommender.isLikelyVocalOriginal($0.title)
         }.count
+        let leadArtists = autoReserve.reversed().map { preferences.artist(for: $0.track) }.filter { !$0.isEmpty }
         let picks = MusicRecommender.recommend(
             from: allowed,
             excluding: excludedReferences,
-            recentArtists: playbackLog.recentArtists,
+            recentArtists: leadArtists + playbackLog.recentArtists,
             favoriteArtists: MusicPreferences.shared.favoriteArtists,
             limit: target - autoReserve.count,
             queryArtist: queryArtist,
@@ -5533,6 +5595,7 @@ struct ContentView: View, MusicCommandHandling {
 
     private func openQueueTrack(_ track: YandexTrackReference, previous: Bool = false) {
         guard queueNavigation.pending != track || !test.isOpeningTrack(track) else { return }
+        diagnosticLaunchTime = ProcessInfo.processInfo.systemUptime
         // A new requested start is pending again: it is not confirmed until
         // WebKit reports a real playing track.
         lastConfirmedStart = false
@@ -5660,6 +5723,21 @@ struct ContentView: View, MusicCommandHandling {
             musicPanel = .volume
             showsMusicPanel = true
             return .systemVolume(AVAudioSession.sharedInstance().outputVolume)
+        case let .musicGain(command):
+            let value = command.target(current: musicBaseGain, audible: lastAudibleGain)
+            #if DEBUG && targetEnvironment(simulator)
+            if OneMusicLoginTest.usesMockPlayback {
+                updateMusicGain(value)
+                return .accepted
+            }
+            #endif
+            guard test.isWidget else { return .unavailable }
+            let turn = voice.activeMusicGainTurn
+            test.setMusicGain(value) { supported in
+                if supported { updateMusicGain(value, apply: false) }
+                voice.completeMusicGain(turn: turn, supported: supported)
+            }
+            return .pending
         case let .screen(tab):
             screen = tab
         case .like:
@@ -5697,7 +5775,8 @@ struct ContentView: View, MusicCommandHandling {
     /// It runs once when the view appears and never re-creates the WebView.
     private func configureVoice() {
         voice.attachAI(aiSettings)
-        voice.entertainmentCommand = { [self] phrase in self.applyEntertainmentCommand(phrase) }
+        voice.currentGameQuestion = { [self] in screen == .entertainment ? entertainment.question : nil }
+        voice.entertainmentCommand = { [self] phrase, expected in self.applyEntertainmentCommand(phrase, expected: expected) }
         voice.followUpSeconds = [5, 10, 15, 20].contains(followUpSeconds) ? followUpSeconds : 10
         voice.disableParty = { [self] in self.wakeWord.setEnabled(false) }
         wakeWord.onModeChange = { _ in } // The coordinator owns production capture.
@@ -5733,15 +5812,26 @@ struct ContentView: View, MusicCommandHandling {
         voice.attach(router: voiceRouter)
     }
 
-    private func applyEntertainmentCommand(_ phrase: String) -> String? {
+    private func applyEntertainmentCommand(_ phrase: String, expected: EntertainmentEngine.Question?) -> String? {
         guard !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return nil }
         let command = VoiceIntentParser.normalize(phrase)
         if let game = EntertainmentEngine.requestedGame(command) {
-            entertainment.start(game, category: 0, people: 2)
+            entertainment.start(game, category: game == .quiz ? 8 : 0, people: 2, length: game == .quiz ? 10 : nil)
             screen = .entertainment
-            return game.rules
+            if game == .charades { return game.rules }
+            return game.rules + " " + (entertainment.card?.spokenQuestion ?? "")
         }
         guard screen == .entertainment, entertainment.phase == .playing else { return nil }
+        if let expected, let card = entertainment.card {
+            let answering = ["ответ ", "правильный ответ ", "вариант "].contains { command.hasPrefix($0) }
+            if let index = card.voiceChoice(command) {
+                guard expected == entertainment.question else { return "Этот вопрос уже закрыт." }
+                entertainment.answer(index, expected: expected)
+                if index == card.correct { return "Верно!" }
+                return card.correct.map { "Верный вариант — \(card.choices[$0])." } ?? "Ответ сохранён."
+            }
+            if answering { return "Назови вариант или повтори ответ целиком." }
+        }
         switch command {
         case "повтори правила": return entertainment.game.rules
         case "заверши игру", "закончи игру":
@@ -5752,7 +5842,7 @@ struct ContentView: View, MusicCommandHandling {
             if entertainment.game == .charades {
                 return entertainment.phase == .finished ? "Игра завершена." : "Следующий участник."
             }
-            return entertainment.card?.text ?? "Игра завершена."
+            return entertainment.card?.spokenQuestion ?? "Игра завершена."
         default: return nil
         }
     }
@@ -6231,6 +6321,7 @@ struct ContentView: View, MusicCommandHandling {
         themeTask = Task { @MainActor in
             defer { if themeOwner == owner { themeTask = nil } }
             flowReason = "theme-refilling"
+            voice.diagnosticTimeline.record(.musicRefill)
             for _ in 0..<3 {
                 guard !Task.isCancelled, themeOwner == owner, stopReason != "pause", stopReason != "stopped",
                       !search.isBusy, autoReserve.count < SmartFlow.reserveTarget else { return }
@@ -6853,13 +6944,25 @@ struct ContentView: View, MusicCommandHandling {
     /// The compact system volume control. It is the standard MPVolumeView, so it
     /// reflects the real system volume and follows the hardware buttons, but it
     /// is deliberately narrower than the seek bar so the two are not confused.
+    private func updateMusicGain(_ value: Int, apply: Bool = true) {
+        if value == 0, musicBaseGain > 0 { lastAudibleGain = musicBaseGain }
+        if value > 0 { lastAudibleGain = value }
+        musicBaseGain = value
+        if apply { test.setMusicGain(value) }
+    }
+
     private var compactVolume: some View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            SystemVolumeControl(tint: amber)
+            Slider(
+                value: Binding(get: { Double(musicBaseGain) }, set: { updateMusicGain(Int($0.rounded())) }),
+                in: 0...100, step: 1
+            )
+                .tint(amber)
+                .accessibilityLabel("Громкость музыки")
                 .frame(maxWidth: 220)
                 .frame(height: 36)
 
@@ -7284,7 +7387,7 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6.2")
+            Text("+ONE / WebKit v10.6.3")
 
                 .font(.headline.italic())
 
@@ -7391,6 +7494,7 @@ struct ContentView: View, MusicCommandHandling {
                     showsMusicPanel = false
                     retryLyrics += 1
                 }
+                diagnosticExportSection
                 Section("Голос Плюсика") {
                     NavigationLink("Интеллект Плюсика") { aiConfiguration }
                     NavigationLink("Голос и продолжение разговора") { speechConfiguration }
@@ -7583,7 +7687,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6.2 · воспроизведение",
+            "+ONE v10.6.3 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -7606,6 +7710,78 @@ struct ContentView: View, MusicCommandHandling {
             "automaticSearch recent:\n\(flowAttemptLog.joined(separator: "\n\n"))",
             "automaticCandidates:\n\(recentContentReview.joined(separator: "\n"))",
         ].joined(separator: "\n")
+    }
+
+    private var diagnosticRoute: DiagnosticTimeline.Route {
+        let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        if ports.contains(where: { [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains($0) }) { return .bluetooth }
+        if ports.contains(.airPlay) { return .airPlay }
+        if ports.contains(.headphones) || ports.contains(.usbAudio) { return .wired }
+        if ports.contains(.builtInSpeaker) || ports.contains(.builtInReceiver) { return .builtIn }
+        return .other
+    }
+
+    private var diagnosticReport: DiagnosticReport {
+        let speech = voice.diagnostics
+        let timeline = voice.diagnosticTimeline
+        return DiagnosticReport(
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.3",
+            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "18",
+            system: UIDevice.current.systemVersion,
+            deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
+            capture: .init(microphoneAvailable: AVAudioApplication.shared.recordPermission == .granted,
+                           recognitionActive: voice.partyCapture == .wakeReady || voice.partyCapture == .followUp || speech.recognitionTaskActive,
+                           engineRunning: voice.captureEngineRunning,
+                           awaitingName: voice.partyCapture == .wakeReady, awaitingReply: voice.partyCapture == .followUp,
+                           route: diagnosticRoute),
+            playback: .init(playing: test.isPlaying, queueCount: musicQueue.tracks.count,
+                            reserveCount: autoReserve.count, artistCount: playbackLog.recentArtists.count,
+                            completedSongs: test.completedSongs, launchFailures: flow.launchFailures,
+                            navigationPending: queueNavigation.pending != nil),
+            router: .init(aiSettings.sessionUsage), completedGames: gamesFinished, wake: timeline.counters,
+            session: timeline.session, events: timeline.events)
+    }
+
+    private var diagnosticExportSection: some View {
+        let timeline = voice.diagnosticTimeline
+        let active = timeline.session != nil && timeline.session?.endedAt == nil
+        return Section("Диагностика") {
+            if active {
+                Button("Отметить попытку (\(timeline.counters.attempts)/20)") {
+                    voice.diagnosticTimeline.record(.attempt)
+                }
+                .disabled(timeline.counters.attempts >= 20)
+                Button("Завершить тестовую сессию") {
+                    voice.diagnosticTimeline.finish(router: .init(aiSettings.sessionUsage))
+                }
+            } else {
+                Picker("Условия", selection: $diagnosticConditions) {
+                    ForEach(DiagnosticTimeline.Conditions.allCases) { Text($0.label).tag($0) }
+                }
+                Button("Начать тестовую сессию") {
+                    voice.diagnosticTimeline.start(route: diagnosticRoute, conditions: diagnosticConditions, router: .init(aiSettings.sessionUsage))
+                }
+            }
+            Button("Экспортировать диагностику") {
+                do {
+                    diagnosticFile = try diagnosticReport.makeFile()
+                    sharingDiagnostics = true
+                } catch {
+                    diagnosticExportFailed = true
+                }
+            }
+            .accessibilityIdentifier("diagnostics.export")
+            Button("Очистить диагностику", role: .destructive) { voice.diagnosticTimeline = .init() }
+        }
+        .sheet(isPresented: $sharingDiagnostics, onDismiss: {
+            if let diagnosticFile { DiagnosticShare.clean(diagnosticFile) }
+            diagnosticFile = nil
+        }) {
+            if let diagnosticFile { DiagnosticShare(file: diagnosticFile) }
+        }
+        .alert("Не удалось подготовить диагностику", isPresented: $diagnosticExportFailed) {
+            Button("OK", role: .cancel) {}
+        }
     }
 
     private var canChangeAudioMode: Bool {
@@ -7918,6 +8094,10 @@ struct ContentView: View, MusicCommandHandling {
         .onChange(of: test.snapshotSequence) { _, _ in observeMusicDucking() }
         .onChange(of: test.confirmedWidgetTrack) { _, track in
             guard let track else { return }
+            if let started = diagnosticLaunchTime {
+                voice.diagnosticTimeline.record(.musicLaunch, durationMs: Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
+                diagnosticLaunchTime = nil
+            }
             // A real start is confirmed by WebKit, not by the request.
             lastConfirmedStart = true
             trackEnded = false
@@ -7965,6 +8145,7 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: test.failedWidgetStart) { _, track in
             guard let track, track == queueNavigation.pending else { return }
+            diagnosticLaunchTime = nil
             queueNavigation.cancelPending()
             flowReason = "playing-unconfirmed"
             flowErrorCategory = "widget-start"
@@ -7983,6 +8164,7 @@ struct ContentView: View, MusicCommandHandling {
         .onAppear {
 
             configureVoice()
+            if musicBaseGain != 100 { test.setMusicGain(musicBaseGain) }
             test.startOnce()
         }
 

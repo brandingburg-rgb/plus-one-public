@@ -482,10 +482,10 @@ final class SmartMusicFlowTests: XCTestCase {
     }
 
     func testFlowReserveTargetAndRefillThreshold() {
-        XCTAssertEqual(SmartFlow.reserveTarget, 4)
-        XCTAssertEqual(SmartFlow.reserveLow, 2)
-        XCTAssertTrue(SmartFlow.needsRefill(reserveCount: 2))
-        XCTAssertFalse(SmartFlow.needsRefill(reserveCount: 3))
+        XCTAssertEqual(SmartFlow.reserveTarget, 6)
+        XCTAssertEqual(SmartFlow.reserveLow, 3)
+        XCTAssertTrue(SmartFlow.needsRefill(reserveCount: 3))
+        XCTAssertFalse(SmartFlow.needsRefill(reserveCount: 4))
     }
 
     func testPendingNextUsesLateManualPriorityAndConsumesOneIntent() throws {

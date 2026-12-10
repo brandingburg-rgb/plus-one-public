@@ -308,7 +308,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.6.2 · голос",
+            "+ONE v10.6.3 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -362,22 +362,26 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var wakeOwner: UUID?
     private var nameDeadline: Double = 0
     private var wakeCandidate: UUID?
+    private var addressedPartial: WakeSegment?
     private var candidateDeadline: Task<Void, Never>?
     private var earlyDucking: Task<Void, Never>?
     private var awaitingContinuation = false
     private var expectsShortReply = false
     private var conversationID = UUID()
     private var eventOrigin: Double?
+    @Published var diagnosticTimeline = DiagnosticTimeline()
     var followUpSeconds = 10
     var disableParty: (() -> Void)?
     private var conversation = ConversationContext()
     private var followUp = ConversationWindow()
     private var conversationDeadline: Double = 0
+    private var modelDeadline: Double = 0
     private var modelRequests = 0
-    private var voiceTurns = 0
     private var continueAfterAnswer = false
     private var wakeNotBefore: TimeInterval = 0
-    var entertainmentCommand: ((String) -> String?)?
+    var currentGameQuestion: (() -> EntertainmentEngine.Question?)?
+    var entertainmentCommand: ((String, EntertainmentEngine.Question?) -> String?)?
+    private var turnQuestion: EntertainmentEngine.Question?
     private var aiSettings: AISettings?
     private var aiHost: AIHost?
     private var cloudTurn: UUID?
@@ -491,15 +495,16 @@ final class VoiceSessionCoordinator: ObservableObject {
         expectsShortReply = false
         conversation.reset()
         conversationDeadline = 0
+        modelDeadline = 0
         conversationID = UUID()
         modelRequests = 0
-        voiceTurns = 0
     }
 
     private func suspendWake() {
         candidateDeadline?.cancel()
         candidateDeadline = nil
         wakeCandidate = nil
+        addressedPartial = nil
         wakeOwner = nil
         wakeTask?.cancel()
         wakeTask = nil
@@ -526,26 +531,25 @@ final class VoiceSessionCoordinator: ObservableObject {
                 guard self.audioSession.ownsMusicSession else { throw SpeechRecognitionError.captureRouteMismatch }
                 try self.audioSession.activateForVoice()
                 try self.audioSession.validateCaptureRoute()
-                var firstAddress: (String, Bool)?
-                try await self.speech.startWake(module: self.wakeModule, result: { [weak self] text, final in
+                var firstAddress: WakeSegment?
+                try await self.speech.startWake(module: self.wakeModule, result: { [weak self] segment in
                     guard let self, self.wakeOwner == owner else { return }
                     if self.partyCapture == .wakeStarting {
-                        if text.count <= 600 && WakeWordGate.addressedCommand(text) != nil {
-                            firstAddress = (text, final)
-                        } else if final {
+                        if segment.text.count <= 600 && WakeWordGate.addressedCommand(segment.text) != nil {
+                            firstAddress = segment
+                        } else if segment.final, firstAddress?.final != true {
                             firstAddress = nil
                         }
                         return
                     }
                     guard self.partyCapture == .wakeReady || self.partyCapture == .followUp else { return }
-                    self.handleWakeSegment(text, final: final)
+                    self.handleWakeSegment(segment)
                 }, failure: { [weak self] in self?.wakeFailed(owner) })
                 guard self.wakeOwner == owner else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 if self.awaitingContinuation, now < self.conversationDeadline {
                     self.awaitingContinuation = false
                     self.followUp.idleSeconds = min(Double(self.followUpSeconds), self.conversationDeadline - now)
-                    self.followUp.maxTurns = 8 - self.voiceTurns
                     self.followUp.open(.followUp, now: now)
                     self.partyCapture = .followUp
                     self.note("followUpReady expiresInMs=\(Int(self.followUp.idleSeconds * 1000))")
@@ -554,9 +558,9 @@ final class VoiceSessionCoordinator: ObservableObject {
                     self.clearConversation()
                     self.partyCapture = .wakeReady
                 }
-                if let (text, final) = firstAddress {
+                if let segment = firstAddress {
                     firstAddress = nil
-                    self.handleWakeSegment(text, final: final)
+                    self.handleWakeSegment(segment)
                 }
             } catch {
                 self.wakeFailed(owner)
@@ -566,6 +570,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func wakeFailed(_ owner: UUID) {
         guard wakeOwner == owner else { return }
+        diagnosticTimeline.record(.captureFailed)
         if wakeCandidate != nil { rollbackCandidate("wake-stream-failed") }
         suspendWake()
         partyCapture = .failed
@@ -575,19 +580,25 @@ final class VoiceSessionCoordinator: ObservableObject {
     static func isAddressedFollowUp(_ phrase: String, expectsShortReply: Bool = false) -> Bool {
         let value = VoiceIntentParser.normalize(phrase)
         guard !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return false }
+        if MusicGainCommand.parse(phrase) != nil { return true }
         if ["а еще", "а еще один", "почему", "нет другую", "нет не эту", "давай русскую", "давай другой",
             "повтори правила", "следующий вопрос", "пропусти вопрос", "заверши игру",
             "что нибудь повеселее", "расскажи еще", "а теперь музыку"].contains(value) { return true }
         if expectsShortReply && ["да", "нет", "первую", "вторую"].contains(value) { return true }
         let local = VoiceIntentParser.parse(phrase)
-        if local == .finishConversation { return true }
+        switch local {
+        case .finishConversation: return true
+        default: break
+        }
         if ["следующая песня", "следующий трек", "следующую песню", "предыдущая песня",
-            "поставь на паузу", "продолжай музыку", "что сейчас играет"].contains(value) { return true }
+            "поставь на паузу", "продолжай музыку", "что сейчас играет", "дальше", "нет дальше",
+            "еще дальше", "а кто ее поет", "кто ее поет", "кто поет"].contains(value) { return true }
         if ["расскажи ", "поставь ", "включи ", "объясни ", "скажи ", "нет давай ", "а поставь ", "а включи ",
              "а что ты думаешь", "а кто это поет", "давай другой ", "давай другую ",
              "а теперь "].contains(where: value.hasPrefix) { return true }
+        if ["а кто ", "а что ", "а как ", "а почему ", "а зачем "].contains(where: value.hasPrefix) { return true }
         return phrase.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") &&
-            ["а кто ", "а что ", "что ", "как ", "почему ", "зачем ", "кто ", "когда "].contains(where: value.hasPrefix)
+            ["что ", "как ", "почему ", "зачем ", "кто ", "когда "].contains(where: value.hasPrefix)
     }
 
     private func watchFollowUp(owner: UUID) {
@@ -604,7 +615,20 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func mark(_ name: String) {
         guard let eventOrigin else { return }
-        diagnostics.milestones[name] = Int((ProcessInfo.processInfo.systemUptime - eventOrigin) * 1000)
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - eventOrigin) * 1000)
+        diagnostics.milestones[name] = elapsed
+        let kind: DiagnosticTimeline.Kind?
+        switch name {
+        case "wakeCandidateDetectedMs": kind = .wakeCandidate
+        case "wakeConfirmedMs": kind = .wakeConfirmed
+        case "commandFinalizedMs": kind = .commandFinalized
+        case "duckRequestedMs": kind = .duckRequested
+        case "routingStartedMs": kind = .routed
+        case "actionConfirmedMs": kind = .actionConfirmed
+        case "synthesisStartedMs": kind = .synthesisStarted
+        default: kind = nil
+        }
+        if let kind { diagnosticTimeline.record(kind, durationMs: elapsed) }
     }
 
     private func beginWakeCandidate(now: Double) {
@@ -638,6 +662,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard wakeCandidate != nil else { return }
         sessionID = nil
         wakeCandidate = nil
+        addressedPartial = nil
         nameDeadline = 0
         earlyDucking?.cancel()
         earlyDucking = nil
@@ -646,6 +671,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         state = .idle
         release(allowResume: true, reason: reason, preservingWake: true)
         note(reason)
+        if reason == "wake-hypothesis-revised" { diagnosticTimeline.record(.wakeRevised) }
+        if reason == "wake-candidate-timeout" { diagnosticTimeline.record(.wakeTimeout) }
         if let owner = wakeOwner, followUp.isActive(now: ProcessInfo.processInfo.systemUptime) {
             partyCapture = .followUp
             watchFollowUp(owner: owner)
@@ -655,24 +682,46 @@ final class VoiceSessionCoordinator: ObservableObject {
         }
     }
 
-    private func handleWakeSegment(_ text: String, final: Bool) {
+    static func recoverFinal(_ final: WakeSegment, from partial: WakeSegment?) -> Bool {
+        guard final.final, let partial, !partial.final,
+              let start = partial.start, let end = partial.end,
+              let finalStart = final.start, let finalEnd = final.end,
+              start.isFinite, end.isFinite, finalStart.isFinite, finalEnd.isFinite,
+              abs(start - finalStart) <= 0.15, min(end, finalEnd) > max(start, finalStart),
+              let command = WakeWordGate.addressedCommand(partial.text),
+              VoiceIntentParser.normalize(command) == VoiceIntentParser.normalize(final.text),
+              !VoiceIntentParser.containsQuotedCommand(in: final.text),
+              isAddressedFollowUp(final.text) else { return false }
+        switch IntentRouter.route(final.text) {
+        case .local(.next), .local(.previous), .local(.pause), .local(.resume), .local(.nowPlaying): return true
+        default: return false
+        }
+    }
+
+    private func handleWakeSegment(_ segment: WakeSegment) {
+        let text = segment.text
         let now = ProcessInfo.processInfo.systemUptime
         let addressed = WakeWordGate.addressedCommand(text)
+        if !segment.final, addressed != nil { addressedPartial = segment }
+        let revisedLocal = Self.recoverFinal(segment, from: addressedPartial)
         let namedContinuation = nameDeadline > now
         let followUpAllowed = followUp.isActive(now: now) ||
             (wakeCandidate != nil && followUp.isOpen && now < conversationDeadline)
-        let continuation = Self.isAddressedFollowUp(text, expectsShortReply: expectsShortReply)
-        let eligible = addressed != nil || (namedContinuation && (!final || continuation)) ||
+        let quizReply = currentGameQuestion?() != nil &&
+            ["ответ ", "правильный ответ ", "вариант "].contains { VoiceIntentParser.normalize(text).hasPrefix($0) }
+        let continuation = quizReply || Self.isAddressedFollowUp(text, expectsShortReply: expectsShortReply)
+        let eligible = addressed != nil || revisedLocal || (namedContinuation && (!segment.final || continuation)) ||
             (followUpAllowed && continuation)
         guard eligible else {
             // A volatile hypothesis can omit the leading word on its next
             // revision. Wait for final confirmation or the bounded deadline.
-            if final && wakeCandidate != nil { rollbackCandidate("wake-hypothesis-revised") }
+            if segment.final && wakeCandidate != nil { rollbackCandidate("wake-hypothesis-revised") }
             return
         }
         beginWakeCandidate(now: now)
-        guard final, let turn = wakeCandidate else { return }
-        mark("wakeConfirmedMs")
+        guard segment.final, let turn = wakeCandidate else { return }
+        addressedPartial = nil
+        if addressed != nil || revisedLocal { mark("wakeConfirmedMs") }
         let phrase = addressed ?? text
         if phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if nameDeadline == 0 {
@@ -687,14 +736,14 @@ final class VoiceSessionCoordinator: ObservableObject {
         mark("commandFinalizedMs")
         diagnostics.finalReceived = true
         suspendWake()
-        if conversationDeadline <= now || (addressed != nil && (voiceTurns >= 8 || modelRequests >= 6)) {
+        if conversationDeadline <= now {
             clearConversation()
-            conversationDeadline = now + 120
+            modelDeadline = now + 120
         }
+        conversationDeadline = now + 120
         diagnostics.conversationID = conversationID.uuidString
         if addressed == nil && !namedContinuation { note("followUpAccepted") }
         followUp.cancel()
-        voiceTurns += 1
         state = .thinking
         commandStarted = Date()
         note("wake-addressed")
@@ -707,6 +756,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     var musicAudioReport: String { audioSession.lifecycleReport }
+    var captureEngineRunning: Bool { speech.diagnostics.engineRunning }
 
     func prepareMusicAudio() {
         // A voice turn in fallback mode owns its own configuration until release.
@@ -748,6 +798,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         eventOrigin = nil
         let id = UUID()
         sessionID = id
+        turnQuestion = currentGameQuestion?()
         recognitionID = nil
         attempts = 0
         choices = []
@@ -795,7 +846,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         suspendWake()
         clearConversation()
         conversationDeadline = ProcessInfo.processInfo.systemUptime + 120
-        voiceTurns = 1
+        modelDeadline = conversationDeadline
         let id = beginTurn()
         state = .requestingPermission
         Task { [weak self] in
@@ -1046,7 +1097,19 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func processPhrase(_ text: String) {
         mark("routingStartedMs")
-        if let reply = entertainmentCommand?(text) {
+        if let gain = MusicGainCommand.parse(text) {
+            diagnosticTimeline.record(.localCommand)
+            diagnostics.intent = "music-gain"
+            switch router?.perform(.musicGain(gain)) {
+            case .accepted: completeMusicGain(turn: sessionID, supported: true)
+            case .pending: break
+            default: completeMusicGain(turn: sessionID, supported: false)
+            }
+            return
+        }
+        if let reply = entertainmentCommand?(text, turnQuestion) {
+            diagnosticTimeline.record(.localCommand)
+            continueAfterAnswer = partyEnabled
             speak(reply)
             return
         }
@@ -1058,6 +1121,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard let aiHost, let settings = aiSettings else { run(VoiceIntentParser.parse(text)); return }
         let route = IntentRouter.route(text)
         if case let .local(intent) = route {
+            diagnosticTimeline.record(.localCommand)
             if intent == .nowPlaying && partyEnabled {
                 conversation.currentTrack = router?.observePlayback()?.song.map { "\($0.artist), \($0.title)" }
                 conversation.record(.person, text)
@@ -1067,9 +1131,9 @@ final class VoiceSessionCoordinator: ObservableObject {
             return
         }
         guard settings.configured else { speak(AISettings.userMessage(settings.enabled ? "not-configured" : "model-disabled")); return }
-        guard let id = sessionID, modelRequests < 6, voiceTurns <= 8,
-              ProcessInfo.processInfo.systemUptime < conversationDeadline else {
-            speak("Давай начнём новый разговор.")
+        guard let id = sessionID, modelRequests < 6, ProcessInfo.processInfo.systemUptime < modelDeadline else {
+            continueAfterAnswer = partyEnabled
+            speak("Лимит ответов ИИ в этом разговоре исчерпан. Музыкальные команды доступны.")
             return
         }
         modelRequests += 1
@@ -1092,6 +1156,7 @@ final class VoiceSessionCoordinator: ObservableObject {
             self.diagnostics.commandMs = self.commandStarted.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
             switch outcome {
             case let .model(response, plan, _):
+                self.diagnosticTimeline.record(.modelResponse, durationMs: response.latencyMilliseconds)
                 self.diagnostics.milestones["providerLatencyMs"] = response.latencyMilliseconds
                 self.note("ai model=\(response.modelID) latencyMs=\(response.latencyMilliseconds) \(response.usage.report)")
                 guard plan.count == 1, let action = plan.first else { self.speak(VoiceLines.unknown); return }
@@ -1128,10 +1193,12 @@ final class VoiceSessionCoordinator: ObservableObject {
                 default: self.finishSilently()
                 }
             case let .fallback(reason, _, _):
+                self.diagnosticTimeline.record(.modelFailure)
                 self.note("ai-failure=\(reason)")
                 self.continueAfterAnswer = reason != "rate-limited" && !self.conversation.isEmpty
                 self.speak(AISettings.userMessage(reason))
             case .rejected:
+                self.diagnosticTimeline.record(.modelRejected)
                 self.continueAfterAnswer = true
                 self.speak("Уточни, пожалуйста, что ты хочешь.")
             case .cancelled: return
@@ -1146,7 +1213,9 @@ final class VoiceSessionCoordinator: ObservableObject {
         switch intent {
         case .unknown: askAgain(VoiceLines.unknown, reason: "unknown-command")
         case .repeatPrompt: askAgain("Слушаю. Повтори команду.", reason: "repeat-request")
-        case .finishConversation: endTurn(reason: "conversation-finished", allowResume: true)
+        case .finishConversation:
+            diagnosticTimeline.record(.explicitClose)
+            endTurn(reason: "conversation-finished", allowResume: true)
         case .greeting: speak(VoiceLines.greeting)
         case .playMusic: execute(.startFlow, response: VoiceLines.playingMusic, startsMusic: true)
         case .pause:
@@ -1188,6 +1257,20 @@ final class VoiceSessionCoordinator: ObservableObject {
                     }
                 }
             }
+        }
+    }
+
+    var activeMusicGainTurn: UUID? { diagnostics.intent == "music-gain" ? sessionID : nil }
+
+    func completeMusicGain(turn: UUID?, supported: Bool) {
+        guard let turn, turn == sessionID, state == .thinking else { return }
+        if supported {
+            diagnostics.commandOutcome = VoiceCommandOutcome.accepted.rawValue
+            finishSilently()
+        } else {
+            diagnostics.commandOutcome = VoiceCommandOutcome.failed.rawValue
+            continueAfterAnswer = partyEnabled
+            speak("Эта запись не принимает управление громкостью в плеере.")
         }
     }
 
@@ -1343,12 +1426,12 @@ final class VoiceSessionCoordinator: ObservableObject {
         release(allowResume: true, reason: error ?? "finished")
         recognizedText = ""
         state = .idle
-        if error == nil, continueAfterAnswer, partyEnabled, voiceTurns < 8 {
+        if error == nil, continueAfterAnswer, partyEnabled {
             let now = ProcessInfo.processInfo.systemUptime
             if now < conversationDeadline {
                 conversation.record(.plusik, answer)
                 awaitingContinuation = true
-                note("followUpOpened remainingTurns=\(8 - voiceTurns) remainingModelRequests=\(6 - modelRequests)")
+                note("followUpOpened remainingModelRequests=\(6 - modelRequests)")
             }
         } else {
             clearConversation()
@@ -1370,8 +1453,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         release(allowResume: true, reason: "silent-success")
         recognizedText = ""
         state = .idle
-        if partyEnabled && conversation.turns.contains(where: { $0.role == .plusik }) && voiceTurns < 8 &&
-            ProcessInfo.processInfo.systemUptime < conversationDeadline {
+        if partyEnabled && ProcessInfo.processInfo.systemUptime < conversationDeadline {
             awaitingContinuation = true
         } else {
             clearConversation()
@@ -1452,6 +1534,17 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     func note(_ event: String) {
+        let kind: DiagnosticTimeline.Kind?
+        if event.hasPrefix("followUpReady expiresInMs=") { kind = .followUpReady }
+        else {
+            switch event {
+            case "followUpAccepted": kind = .followUpAccepted
+            case "followUpExpired conversationClosed=silence": kind = .followUpExpired
+            case "silent-success": kind = .silentSuccess
+            default: kind = nil
+            }
+        }
+        if let kind { diagnosticTimeline.record(kind) }
         diagnostics.events.append(event)
         if diagnostics.events.count > 80 { diagnostics.events.removeFirst() }
     }

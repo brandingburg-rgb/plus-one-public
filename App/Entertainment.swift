@@ -17,7 +17,8 @@ enum PartyGame: String, CaseIterable, Identifiable, Hashable {
 
     var categories: [String] {
         switch self {
-        case .quiz: return ["Общие знания", "Кино", "Музыка", "Ностальгия"]
+        case .quiz: return ["Общие знания", "Кино", "Музыка", "Ностальгия", "Детство и школа",
+                            "2000-е", "2010-е", "Интересные факты", "Смешанная подборка"]
         case .charades: return ["Животные", "Профессии", "Предметы"]
         case .conversation: return ["Смешные истории", "Воспоминания", "Необычные вопросы", "Лёгкие дискуссии", "Для пары", "Для друзей"]
         }
@@ -28,25 +29,38 @@ struct PartyCard: Equatable {
     let text: String
     var choices: [String] = []
     var correct: Int? = nil
+    var id: String? = nil
+    var explanation: String? = nil
+
+    private struct Bank: Decodable {
+        let version: Int
+        let questions: [Question]
+    }
+
+    private struct Question: Decodable {
+        let id, category, difficulty, text, explanation, source: String
+        let answers: [String]
+        let correct: Int
+    }
+
+    private static let bank: [Question] = {
+        guard let resource = Bundle.main.url(forResource: "PartyQuizBank", withExtension: "json"),
+              let data = try? Data(contentsOf: resource),
+              let bank = try? JSONDecoder().decode(Bank.self, from: data), bank.version == 1 else { return [] }
+        return bank.questions.filter {
+            $0.answers.indices.contains($0.correct) && (3...4).contains($0.answers.count) &&
+                Set($0.answers.map(VoiceIntentParser.normalize)).count == $0.answers.count
+        }
+    }()
 
     static func deck(for game: PartyGame, category: Int) -> [PartyCard] {
         let decks: [[PartyCard]]
         switch game {
         case .quiz:
-            decks = [
-                [quiz("Какая планета ближе всего к Солнцу?", ["Венера", "Меркурий", "Марс"], 1),
-                 quiz("Сколько сторон у шестиугольника?", ["Пять", "Семь", "Шесть"], 2),
-                 quiz("Какой океан крупнейший по площади?", ["Тихий", "Атлантический", "Индийский"], 0)],
-                [quiz("Как зовут ковбоя в «Истории игрушек»?", ["Вуди", "Базз", "Рекс"], 0),
-                 quiz("Кто снял фильм «Парк юрского периода» 1993 года?", ["Джеймс Кэмерон", "Стивен Спилберг", "Ридли Скотт"], 1),
-                 quiz("Кто снял фильм «Матильда» 1996 года?", ["Крис Коламбус", "Дэнни Де Вито", "Тим Бёртон"], 1)],
-                [quiz("На каком инструменте есть педали и клавиши?", ["Балалайка", "Арфа", "Фортепиано"], 2),
-                 quiz("Сколько струн у обычной классической гитары?", ["Шесть", "Четыре", "Восемь"], 0),
-                 quiz("Как называется ансамбль из четырёх исполнителей?", ["Дуэт", "Квартет", "Трио"], 1)],
-                [quiz("Чем на кассете перематывали ленту вручную?", ["Карандашом", "Кнопкой громкости", "Магнитом"], 0),
-                 quiz("Как называлась карманная игрушка с виртуальным питомцем?", ["Тетрис", "Тамагочи", "Калейдоскоп"], 1),
-                 quiz("Какой носитель читается лазером?", ["Пластинка", "Аудиокассета", "Компакт-диск"], 2)]
-            ]
+            let keys = ["general", "cinema", "music", "nostalgia", "school", "aughts", "tens", "facts"]
+            let questions = keys.indices.contains(category) ? bank.filter { $0.category == keys[category] } : bank
+            return questions.map { PartyCard(text: $0.text, choices: $0.answers, correct: $0.correct,
+                                             id: $0.id, explanation: $0.explanation) }
         case .charades:
             decks = [["Пингвин", "Осьминог", "Бобёр", "Жираф", "Кенгуру", "Павлин"],
                      ["Повар", "Фотограф", "Водолаз", "Дирижёр", "Почтальон", "Астронавт"],
@@ -65,12 +79,48 @@ struct PartyCard: Equatable {
         return decks.indices.contains(category) ? decks[category] : []
     }
 
-    private static func quiz(_ text: String, _ choices: [String], _ correct: Int) -> PartyCard {
-        PartyCard(text: text, choices: choices, correct: correct)
+    func shuffledChoices() -> Self {
+        guard let correct else { return self }
+        let order = choices.indices.shuffled()
+        var card = self
+        card.choices = order.map { choices[$0] }
+        card.correct = order.firstIndex(of: correct)
+        return card
+    }
+
+    var spokenQuestion: String {
+        let options = choices.enumerated().map { "Вариант \($0.offset + 1). \($0.element)." }
+        return ([text] + options).joined(separator: " ")
+    }
+
+    func voiceChoice(_ phrase: String) -> Int? {
+        let value = VoiceIntentParser.normalize(phrase)
+        let ordinals = ["первый", "второй", "третий", "четвертый"]
+        let letters = ["а", "б", "в", "г"]
+        if let index = ordinals.firstIndex(where: { value == $0 || value == $0 + " вариант" }),
+           choices.indices.contains(index) { return index }
+        if value.hasPrefix("вариант ") {
+            let suffix = String(value.dropFirst("вариант ".count))
+            let index = letters.firstIndex(of: suffix) ?? Int(suffix).flatMap { (1...4).contains($0) ? $0 - 1 : nil }
+            return index.flatMap { choices.indices.contains($0) ? $0 : nil }
+        }
+        let answer = value.replacingOccurrences(of: #"^(?:правильный )?ответ "#, with: "", options: .regularExpression)
+        let numbers = ["пять": "5", "шесть": "6", "семь": "7", "восемь": "8"]
+        let normalized = numbers[answer] ?? answer
+        let matches = choices.indices.filter {
+            let option = VoiceIntentParser.normalize(choices[$0])
+            return (numbers[option] ?? option) == normalized
+        }
+        return matches.count == 1 ? matches.first : nil
     }
 }
 
 struct EntertainmentEngine {
+    struct Question: Equatable {
+        let session: UUID
+        let turn: Int
+        let id: String
+    }
     enum Phase: Equatable { case setup, playing, finished }
     private(set) var phase: Phase = .setup
     private(set) var game: PartyGame = .quiz
@@ -81,22 +131,38 @@ struct EntertainmentEngine {
     private(set) var deadline: Date?
     private(set) var revealed = false
     private(set) var roundComplete = false
+    private var sessionID = UUID()
+    private var previousQuestions: [String] = []
 
     var player: Int { scores.isEmpty ? 0 : turn % scores.count }
     var card: PartyCard? { deck.indices.contains(turn) ? deck[turn] : nil }
+    var question: Question? {
+        guard phase == .playing, game == .quiz, !roundComplete, let id = card?.id else { return nil }
+        return Question(session: sessionID, turn: turn, id: id)
+    }
 
-    mutating func start(_ game: PartyGame, category: Int, people: Int, shuffled: Bool = true) {
+    mutating func start(_ game: PartyGame, category: Int, people: Int, length: Int? = nil, shuffled: Bool = true) {
         let cards = PartyCard.deck(for: game, category: category)
         guard !cards.isEmpty, (1...6).contains(people) else { return }
+        let played = Set(previousQuestions)
         self = EntertainmentEngine()
         self.game = game
-        deck = shuffled ? cards.shuffled() : cards
+        if shuffled {
+            let ordered = cards.shuffled()
+            let newCards = ordered.filter { $0.id.map { !played.contains($0) } ?? true }
+            let recent = ordered.filter { $0.id.map { played.contains($0) } ?? false }
+            deck = Array((newCards + recent).prefix(max(1, length ?? cards.count))).map { $0.shuffledChoices() }
+        } else {
+            deck = Array(cards.prefix(max(1, length ?? cards.count)))
+        }
+        previousQuestions = Array((played.sorted() + deck.compactMap(\.id)).suffix(40))
         scores = Array(repeating: 0, count: people)
         phase = .playing
     }
 
-    mutating func answer(_ index: Int) {
+    mutating func answer(_ index: Int, expected: Question? = nil) {
         guard phase == .playing, game == .quiz, !roundComplete,
+              expected == nil || expected == question,
               let card, card.choices.indices.contains(index) else { return }
         selection = index
         if card.correct == index { scores[player] += 1 }
@@ -159,8 +225,12 @@ struct EntertainmentView: View {
     @Binding var engine: EntertainmentEngine
     let speak: (String) -> Void
     @State private var game: PartyGame = .quiz
-    @State private var category = 0
+    @State private var category = 8
     @State private var people = 2
+    @State private var questionCount = 15
+    @AppStorage("plusone.games.automaticSpeech") private var automaticSpeech = false
+
+    private var availableCards: Int { PartyCard.deck(for: game, category: category).count }
 
     var body: some View {
         ScrollView {
@@ -185,20 +255,40 @@ struct EntertainmentView: View {
             Picker("Игра", selection: $game) {
                 ForEach(PartyGame.allCases) { Text($0.rawValue).tag($0) }
             }
-            .onChange(of: game) { _, _ in category = 0 }
+            .onChange(of: game) { _, next in category = next == .quiz ? 8 : 0 }
             Text(game.rules)
             Picker("Категория", selection: $category) {
                 ForEach(Array(game.categories.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) }
             }
+            if game == .quiz {
+                if availableCards >= 10 {
+                    Picker("Вопросов в раунде", selection: $questionCount) {
+                        ForEach([10, 15, 20, 30], id: \.self) { count in
+                            Text("\(count)").tag(count).disabled(count > availableCards)
+                        }
+                    }
+                }
+                Text("В категории доступно: \(availableCards)")
+                    .font(.caption)
+            }
             Stepper("Участников: \(people)", value: $people, in: 1...6)
-            Button("Начать игру") { engine.start(game, category: category, people: people) }
+            Toggle("Автоматически озвучивать вопросы", isOn: $automaticSpeech)
+            Button("Начать игру") {
+                engine.start(game, category: category, people: people, length: game == .quiz ? questionCount : nil)
+                announce(withRules: true)
+            }
                 .accessibilityIdentifier("entertainment.start")
+                .disabled(availableCards == 0)
         }
     }
 
     @ViewBuilder private var round: some View {
         if let card = engine.card {
-            Text("\(engine.game.rawValue) · участник \(engine.player + 1) · \(engine.turn + 1)/\(engine.deck.count)")
+            Label("Участник \(engine.player + 1) · \(engine.turn + 1)/\(engine.deck.count)", systemImage: "person.fill")
+                .font(.headline)
+            ProgressView(value: Double(engine.turn + 1), total: Double(engine.deck.count))
+            Text(engine.scores.enumerated().map { "Игрок \($0.offset + 1) · \($0.element)" }.joined(separator: "   "))
+                .font(.caption)
             if engine.game == .charades {
                 if engine.revealed { Text(card.text).font(.largeTitle.bold()) }
                 if let deadline = engine.deadline { Text(timerInterval: Date()...max(Date(), deadline), countsDown: true).font(.largeTitle.monospacedDigit()) }
@@ -208,20 +298,44 @@ struct EntertainmentView: View {
                 }
                 if engine.deadline != nil { Button("Угадали") { engine.guessed() } }
             } else {
-                Text(card.text).font(.title2.bold())
-                Button("Озвучить вопрос") { speak(card.text) }
+                Text(card.text).font(.title.bold())
+                Button("Озвучить вопрос") { speak(card.spokenQuestion) }
                 ForEach(card.choices.indices, id: \.self) { index in
-                    Button(card.choices[index]) { engine.answer(index) }.disabled(engine.roundComplete)
+                    answerButton(card, index: index)
                 }
-                if engine.roundComplete, let correct = card.correct {
-                    Text("Ответ: " + card.choices[correct])
+                if engine.roundComplete, let explanation = card.explanation {
+                    Text(explanation).font(.callout).foregroundStyle(.secondary)
                 }
             }
             HStack {
-                Button(engine.roundComplete ? "Следующий раунд" : "Пропустить") { engine.advance() }
-                Button("Завершить игру") { engine.finish() }.accessibilityIdentifier("entertainment.finish")
+                Button(engine.roundComplete ? "Следующий раунд" : "Пропустить") { engine.advance(); announce() }
+                Button("Завершить игру") { engine.finish(); announce() }.accessibilityIdentifier("entertainment.finish")
             }
         }
+    }
+
+    private func answerButton(_ card: PartyCard, index: Int) -> some View {
+        let correct = engine.roundComplete && index == card.correct
+        let wrong = engine.roundComplete && engine.selection == index && index != card.correct
+        return Button {
+            engine.answer(index)
+            if automaticSpeech, let valid = card.correct {
+                speak(index == valid ? "Верно!" : "Верный вариант — \(card.choices[valid]).")
+            }
+        } label: {
+            Label(card.choices[index], systemImage: correct ? "checkmark.circle.fill" : wrong ? "xmark.circle.fill" : "circle")
+                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+        }
+        .tint(correct ? .green : wrong ? .red : .accentColor)
+        .accessibilityValue(correct ? "Правильный ответ" : wrong ? "Выбран неверно" : "")
+        .allowsHitTesting(!engine.roundComplete)
+    }
+
+    private func announce(withRules: Bool = false) {
+        guard automaticSpeech, engine.game != .charades else { return }
+        if engine.phase == .finished { speak("Игра завершена."); return }
+        guard let card = engine.card else { return }
+        speak((withRules ? engine.game.rules + " " : "") + card.spokenQuestion)
     }
 
     private var results: some View {

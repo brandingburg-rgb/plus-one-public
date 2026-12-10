@@ -72,7 +72,8 @@ enum IntentRouter {
     static func route(_ phrase: String, offline: VoiceIntent? = nil) -> HostRoute {
         let text = VoiceIntentParser.normalize(phrase)
         guard !text.isEmpty else { return .local(.unknown) }
-        if text.hasPrefix("нет давай ") { return .model(.musicWish) }
+        if text.hasPrefix("нет давай ") || text.hasPrefix("без рэпа") ||
+            ["не то", "побольше зарубежных", "верни музыку нулевых"].contains(text) { return .model(.musicWish) }
         if ["почему", "а еще", "а еще один", "да", "нет", "нет другую", "нет не эту",
             "а теперь музыку"].contains(text) { return .model(.contextual) }
 

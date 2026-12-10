@@ -3,6 +3,65 @@ import XCTest
 @testable import PlusOne
 
 final class EntertainmentTests: XCTestCase {
+    func testMixedQuizHasThirtyDistinctQuestionsAndRejectsAStaleAnswer() throws {
+        var engine = EntertainmentEngine()
+        engine.start(.quiz, category: 8, people: 2, length: 30)
+        XCTAssertEqual(engine.deck.count, 30)
+        XCTAssertEqual(Set(engine.deck.compactMap(\.id)).count, 30)
+        let previous = try XCTUnwrap(engine.question)
+        engine.advance()
+        let current = try XCTUnwrap(engine.question)
+        let index = try XCTUnwrap(engine.card?.correct)
+        engine.answer(index, expected: previous)
+        XCTAssertEqual(engine.scores, [0, 0])
+        engine.answer(index, expected: current)
+        engine.answer(index, expected: current)
+        XCTAssertEqual(engine.scores, [0, 1])
+        let card = PartyCard(text: "Сколько?", choices: ["Четыре", "Три", "Шесть"], correct: 2)
+        XCTAssertEqual(card.voiceChoice("Правильный ответ шесть"), 2)
+        XCTAssertEqual(card.voiceChoice("Ответ 6"), 2)
+        XCTAssertEqual(card.voiceChoice("Вариант Б"), 1)
+        XCTAssertNil(card.voiceChoice("Ответ неизвестен"))
+    }
+
+    func testDiagnosticTimelineBoundsEventsAndSeparatesManualAttempts() throws {
+        var timeline = DiagnosticTimeline()
+        timeline.start(route: .bluetooth, conditions: .threeMeters, router: .init())
+        for _ in 0..<300 { timeline.record(.routed) }
+        timeline.record(.attempt)
+        timeline.record(.wakeCandidate, durationMs: 0)
+        timeline.record(.wakeConfirmed, durationMs: 240)
+        var usage = BYOKUsage()
+        usage.record(.init(promptTokens: 20, completionTokens: 12), success: true)
+        timeline.finish(router: .init(usage))
+        timeline.record(.attempt)
+        XCTAssertEqual(timeline.events.count, 256)
+        XCTAssertEqual(timeline.counters.attempts, 1)
+        XCTAssertEqual(timeline.counters.confirmed, 1)
+        XCTAssertEqual(timeline.session?.difference?.requests, 1)
+        let json = String(decoding: try JSONEncoder().encode(timeline.events), as: UTF8.self)
+        XCTAssertTrue(json.contains("wakeConfirmed"))
+        XCTAssertFalse(json.contains("transcript"))
+    }
+
+    @MainActor
+    func testDiagnosticFileContainsOnlyExplicitFieldsAndCanBeRemoved() throws {
+        let report = DiagnosticReport(version: "10.6.3", build: "18", system: "26.2", deviceFamily: "iPad",
+            capture: .init(microphoneAvailable: true, recognitionActive: false, engineRunning: false,
+                           awaitingName: false, awaitingReply: false, route: .builtIn),
+            playback: .init(playing: false, queueCount: 2, reserveCount: 0, artistCount: 0,
+                            completedSongs: 0, launchFailures: 0, navigationPending: false),
+            router: .init(), completedGames: 1, wake: .init(), session: nil, events: [])
+        let file = try report.makeFile()
+        defer { DiagnosticShare.clean(file) }
+        XCTAssertTrue(file.lastPathComponent.hasPrefix("PLUSONE_Diagnostics_v10.6.3_"))
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(Set(payload.keys), ["schema", "version", "build", "system", "deviceFamily", "capture",
+                                          "playback", "router", "completedGames", "wake", "events"])
+        XCTAssertEqual((payload["router"] as? [String: Any])?["costKnown"] as? Bool, false)
+        DiagnosticShare.clean(file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
     func testQuizScoresOnceAndRotatesParticipants() {
         var engine = EntertainmentEngine()
         engine.start(.quiz, category: 0, people: 2, shuffled: false)

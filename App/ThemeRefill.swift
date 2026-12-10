@@ -27,7 +27,7 @@ struct ThemeRefill {
 
     var hasWork: Bool {
         !verifiedBacklog.isEmpty || !pending.isEmpty ||
-            (searched.count < 10 && artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) })
+            artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) }
     }
 
     mutating func useOnlyArtist(_ artist: String) {
@@ -40,18 +40,18 @@ struct ThemeRefill {
         // Only artists independently seen in a candidate chosen for the
         // theme can seed local refill. Collaborators do not broaden the theme.
         let incoming = tracks.flatMap { track in
-            track.artistCredits == nil ? [track.artist] : Array(track.creditedArtists.prefix(1))
+            if let first = track.artistCredits?.first { return [first] }
+            return track.artist.contains(",") ? [] : [track.artist]
         }.filter { MusicSelection.safe($0, limit: 80) && queued.insert(VoiceIntentParser.normalize($0)).inserted }
         let preferred = Set(favorites.map(VoiceIntentParser.normalize))
         artists.append(contentsOf: incoming.filter { preferred.contains(VoiceIntentParser.normalize($0)) })
         artists.append(contentsOf: incoming.filter { !preferred.contains(VoiceIntentParser.normalize($0)) })
-        artists = Array(artists.prefix(10))
+        artists = Array(artists.prefix(24))
     }
 
     mutating func next() -> Query? {
         if !pending.isEmpty { return .candidate(pending.removeFirst()) }
-        guard searched.count < 10,
-              let artist = artists.first(where: { !searched.contains(VoiceIntentParser.normalize($0)) }) else { return nil }
+        guard let artist = artists.first(where: { !searched.contains(VoiceIntentParser.normalize($0)) }) else { return nil }
         searched.insert(VoiceIntentParser.normalize(artist))
         return .artist(artist)
     }
