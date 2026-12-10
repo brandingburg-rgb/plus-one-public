@@ -1,5 +1,7 @@
 # +ONE — карта проекта
 
+- v10.6.3: `App/DiagnosticReport.swift` — локальный экспорт, `App/SpeechRecognitionService.swift` — диапазоны распознавания, `App/PartyQuizBank.json` — банк викторины. [Отчёт](docs/V10_6_3_REPORT.md) · [Диагностика](docs/DIAGNOSTICS_SCHEMA.md) · [Поведение ведущего](docs/AI_HOST_BEHAVIOR.md) · [Музыкальные рекомендации](docs/MUSIC_RECOMMENDATION_SPEC.md)
+
 - v10.6.2: `App/Entertainment.swift` — локальные игры и состояние раунда, `App/ThemeRefill.swift` — ограниченный тематический резерв, `App/LocalBackup.swift` — схема 1 и файловый импорт, `App/Assets.xcassets/AppIcon.appiconset` — иконка владельца. [Отчёт](docs/V10_6_2_REPORT.md)
 
 - v10.6.1: `App/VoiceSessionCoordinator.swift` — предварительный голосовой ход и окно, `App/AIProvider.swift` — схема `MusicSelection` и лимиты RouterAI, `App/ContentView.swift` — подтверждение каталога и «Далее», `App/SpeechSynthesisService.swift` — системные голоса. [Спецификация](docs/VOICE_INTERACTION_SPEC.md) · [Отчёт](docs/V10_6_1_REPORT.md)

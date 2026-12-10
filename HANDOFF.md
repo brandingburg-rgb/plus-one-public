@@ -1,5 +1,13 @@
 # Передача +ONE
 
+## v10.6.3
+
+Ветка `feature/v10.6.3-intelligent-party-host`. Рабочая опора сборки 18 — `8a90ce0`. Метка сборки 17 — `v10.6.2-recovery-point` на `ee942ec`. Используй `node --test Tests/*.mjs`, `node bench/snapshot-check.mjs` и существующий `ipad-ci.yml`. Под macOS `bash scripts/test-ipad.sh`. Под Windows `scripts/package-ipad.ps1`.
+
+Следующий шаг — приёмка на iPad с одним диагностическим файлом. Штатный музыкальный WebView и аудиосессия сохранены. Экспорт, громкость и игры локальны. Синтез Дмитрия подтверждён на Windows. Контекст комнаты и платный тест модели остаются вне сборки. [Отчёт](docs/V10_6_3_REPORT.md) · [Приёмка](docs/V10_6_3_IPAD_RETEST.md)
+
+CI `48542899456` прошёл 190/190. IPA `artifacts/windows/PlusOne-iPadOS-v10.6.3-unsigned.ipa`, SHA-256 `4CD6DCE0811775A4062A0391D3154DFC9005CA5D6CE9BA87638C685B47D3F936`. Архив проверен в Windows. Физический iPad проверяет владелец. Визуальный этап начинается с v10.9.
+
 ## v10.6.2
 
 Публичная ветка `feature/v10.6.2-entertainment-voice`, код `ee942ec`. Контрольная сборка 16 — `v10.6.1-recovery-point` на `38a3dbf`. Базовые проверки `node --test Tests/*.mjs`, `git diff --check`, `node bench/snapshot-check.mjs`. Для macOS `bash scripts/test-ipad.sh`. Windows упаковывает Release ZIP через `scripts/package-ipad.ps1`.

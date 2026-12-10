@@ -1,4 +1,12 @@
-# Локальный Айдар — техническая проверка
+# Локальные мужские голоса +ONE
+
+## v10.6.3, воспроизводимый эксперимент Dmitri
+
+- Среда Windows, официальный sherpa-onnx v1.13.6 win-x64 shared MD, два потока CPU. Архив runtime 20 110 636 байт, SHA-256 `27EFAED17A64A40FD3059AC24195DCF4EC0521C999906D288CC5107CBBF4CEDC`. Архив модели 67 188 551 байт, SHA-256 `C86D0803737DE13D441923FF3B3F309482FAB8D7AF3EC85949942809EB9A3660`. Оба хеша сверены с GitHub. [Архив runtime](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.6) · [Архив модели](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2)
+- ONNX-файл 63 149 192 байта, SHA-256 `F98E751ED00B34B3E1B09FF8C3A7CFBD620FC24777E500E1605E10E7BBB86EA2`. Модель использует Piper VITS и eSpeak NG. Model Card в архиве датасет помечает CC0 и называет исходный lessac. Актуальная карточка другого ревизованного веса из Piper не используется как доказательство состава этого архива. Комплект для распространения на iOS требует отдельной проверки лицензий зависимостей. [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) · [Набор голосовых данных](https://github.com/NabuCasa/voice-datasets) · [Piper Model Card](https://huggingface.co/rhasspy/piper-voices/blob/main/ru/ru_RU/dmitri/medium/MODEL_CARD)
+- После локальной распаковки выполнен `sherpa-onnx-offline-tts.exe --vits-model=<onnx> --vits-tokens=<tokens.txt> --vits-data-dir=<espeak-ng-data> --output-filename=<wav> --num-threads=2 "<фраза>"`. Пять WAV 22 050 Гц, длительность 2,06–4,34 секунды, время самого синтеза 199–323 мс, холодный запуск с синтезом 1314–1508 мс. Примеры в локальной папке `artifacts/private/v10.6.3/tts/samples`. Качество и скорость на A16 и интеграция с аудиосессией **NOT VERIFIED**. В приложении используется действующий системный синтез.
+
+## Предыдущая проверка Silero
 
 **BLOCKED для интеграции v10.6.2.** Silero v5.6 перечисляет голос `aidar` в русском `v5_6_ru`, поддерживает 8/24/48 кГц, ударения и SSML. Владелец выбрал его для личного использования. Модели TTS этого семейства опубликованы на условиях CC BY-NC. Авторские условия модели следует соблюдать и при распространении производной. Сборка не включает веса, зависимость и загрузчик. [Версии Silero](https://github.com/snakers4/silero-models/releases) · [Таблица голосов и условия](https://github.com/snakers4/silero-models/blob/master/README.md)
 
