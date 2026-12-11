@@ -701,13 +701,75 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertFalse(VoiceSessionCoordinator.recoverFinal(.init(text: "Расскажи шутку", final: true, start: 1, end: 2), from: cloud))
     }
 
-    func testMusicGainUsesBoundedLocalSteps() {
-        XCTAssertEqual(MusicGainCommand.parse("Громче")?.target(current: 94, audible: 94), 100)
-        XCTAssertEqual(MusicGainCommand.parse("Немного тише")?.target(current: 40, audible: 40), 35)
-        XCTAssertEqual(MusicGainCommand.parse("Громкость 50 процентов")?.target(current: 40, audible: 40), 50)
-        XCTAssertEqual(MusicGainCommand.parse("Верни звук")?.target(current: 0, audible: 35), 35)
-        XCTAssertNil(MusicGainCommand.parse("Громкость 110 процентов"))
-        XCTAssertNil(MusicGainCommand.parse("Он сказал громче"))
+    func testLegacyGainIsRetiredAndSystemVolumeRequestsRemainLocal() throws {
+        let name = "plusone.tests.oldgain." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(0, forKey: "plusone.music.baseGain")
+        defaults.set(35, forKey: "plusone.music.lastAudibleGain")
+        defaults.set(15, forKey: "plusone.voice.followUpSeconds")
+        LegacyMusicGain.remove(from: defaults)
+        XCTAssertNil(defaults.object(forKey: "plusone.music.baseGain"))
+        XCTAssertNil(defaults.object(forKey: "plusone.music.lastAudibleGain"))
+        XCTAssertEqual(defaults.integer(forKey: "plusone.voice.followUpSeconds"), 15)
+        XCTAssertTrue(LegacyMusicGain.requestsSystemVolume("Громче"))
+        XCTAssertTrue(LegacyMusicGain.requestsSystemVolume("Громкость 50 процентов"))
+        XCTAssertFalse(LegacyMusicGain.requestsSystemVolume("Он сказал громче"))
+    }
+
+    func testSynthesisProtectionScalesWithLength() {
+        XCTAssertEqual(VoiceSessionCoordinator.synthesisDeadline(for: "Привет"), 12)
+        XCTAssertGreaterThan(VoiceSessionCoordinator.synthesisDeadline(for: String(repeating: "слово ", count: 60)), 30)
+        XCTAssertEqual(VoiceSessionCoordinator.synthesisDeadline(for: String(repeating: "а", count: 2000)), 90)
+    }
+
+    func testGameQuestionOpensOneCaptureAndCancellationRejectsOldFinal() async throws {
+        let system = makeSystem(phrases: ["первый"])
+        system.coordinator.setParty(enabled: false, foreground: true, module: .none)
+        let first = EntertainmentEngine.Question(session: UUID(), turn: 0, id: "fixture")
+        system.coordinator.currentGameQuestion = { first }
+        var accepted = 0
+        system.coordinator.entertainmentCommand = { _, question in
+            if question == first { accepted += 1 }
+            return "Верно."
+        }
+        system.coordinator.presentGameSpeech("Вопрос", question: first)
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertFalse(system.speech.diagnostics.recognitionTaskActive)
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.waitingForGameAnswer && system.speech.diagnostics.recognitionTaskActive }
+        let stale = try XCTUnwrap(system.speech.sessionID)
+        system.coordinator.stopGameSpeech()
+        system.speech.forceFinal("первый", sessionID: stale)
+        XCTAssertEqual(accepted, 0)
+        system.coordinator.presentGameSpeech("Повтор вопроса", question: first)
+        await waitUntil { system.coordinator.state == .speaking }
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.waitingForGameAnswer && system.speech.diagnostics.recognitionTaskActive }
+        system.speech.deliverFinal()
+        await waitUntil { accepted == 1 }
+        XCTAssertEqual(accepted, 1)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.coordinator.cancel()
+    }
+
+    func testNamedOrdinalUsesExistingPartyClarification() async throws {
+        let system = makeSystem(phrases: [], policy: .silentSuccess)
+        let first = CatalogTrack(albumID: 1, trackID: 1, title: "First", artist: "Artist")
+        let second = CatalogTrack(albumID: 2, trackID: 2, title: "Second", artist: "Artist")
+        system.router.resolution = .choices([first, second])
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        system.speech.emitWake("Плюсик, поставь песню", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertTrue(system.coordinator.answer.contains("несколько вариантов"))
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.partyCapture == .followUp }
+        let expected = try XCTUnwrap(second.reference)
+        system.speech.emitWake("Плюсик, второй", final: true)
+        await waitUntil { system.router.commands.contains { if case let .playReference(value) = $0 { return value == expected }; return false } }
+        XCTAssertEqual(system.router.commands.filter { if case let .playReference(value) = $0 { return value == expected }; return false }.count, 1)
     }
 
     func testPersistentSessionRespectsFailedPreparationAndInterruptions() async {

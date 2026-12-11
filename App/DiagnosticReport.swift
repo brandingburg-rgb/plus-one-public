@@ -1,22 +1,24 @@
 import Foundation
 import SwiftUI
-import UIKit
+import UniformTypeIdentifiers
 
 struct DiagnosticTimeline {
-    enum Kind: String, Encodable {
+    enum Kind: String, Codable {
         case attempt, wakeCandidate, wakeConfirmed, wakeRevised, wakeTimeout, captureFailed
         case commandFinalized, duckRequested, followUpReady, followUpAccepted, followUpExpired
         case routed, actionConfirmed, silentSuccess, synthesisStarted, modelResponse, modelFailure
         case modelRejected, localCommand, explicitClose, interrupted, musicRefill, musicLaunch
+        case speaking, synthesisFinished, synthesisCancelled, synthesisFailed, gameAnswer, gameAdvance
+        case modelEmpty, modelMalformed, modelTruncated, modelSchemaRejected, modelNetworkFailure
     }
 
-    struct Event: Encodable {
+    struct Event: Codable {
         let kind: Kind
         let elapsedMs: Int
         let durationMs: Int?
     }
 
-    struct Counters: Encodable {
+    struct Counters: Codable {
         var attempts = 0
         var candidates = 0
         var confirmed = 0
@@ -26,7 +28,7 @@ struct DiagnosticTimeline {
         var rejectedPlans = 0
     }
 
-    struct Router: Encodable {
+    struct Router: Codable {
         var requests: Int
         var failures: Int
         var inputTokens: Int
@@ -53,7 +55,7 @@ struct DiagnosticTimeline {
         }
     }
 
-    enum Conditions: String, Encodable, CaseIterable, Identifiable {
+    enum Conditions: String, Codable, CaseIterable, Identifiable {
         case near, threeMeters, background
         var id: Self { self }
         var label: String {
@@ -65,23 +67,51 @@ struct DiagnosticTimeline {
         }
     }
 
-    enum Route: String, Encodable {
+    enum Route: String, Codable {
         case builtIn, bluetooth, wired, airPlay, other
     }
 
-    struct Session: Encodable {
+    struct Session: Codable {
         let startedAt: Date
         var endedAt: Date?
         let route: Route
         let conditions: Conditions
         let baseline: Router
         var difference: Router?
+        var calibration: Counters? = nil
     }
 
     private var origin = ProcessInfo.processInfo.systemUptime
     private(set) var events: [Event] = []
     private(set) var counters = Counters()
     private(set) var session: Session?
+
+    private struct Saved: Codable {
+        let events: [Event]
+        let counters: Counters
+        let session: Session?
+    }
+
+    static let storageKey = "plusone.diagnostics.timeline.v1"
+
+    static func restore(from defaults: UserDefaults) -> Self {
+        var timeline = Self()
+        guard let data = defaults.data(forKey: storageKey), data.count <= 128 * 1024,
+              let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return timeline }
+        timeline.events = Array(saved.events.suffix(256))
+        timeline.counters = saved.counters
+        timeline.session = saved.session
+        if timeline.session?.endedAt == nil { timeline.session?.endedAt = .now }
+        timeline.origin -= Double(max(0, timeline.events.last?.elapsedMs ?? 0)) / 1000
+        return timeline
+    }
+
+    func save(to defaults: UserDefaults) {
+        guard !events.isEmpty || session != nil else { defaults.removeObject(forKey: Self.storageKey); return }
+        if let data = try? JSONEncoder().encode(Saved(events: events, counters: counters, session: session)) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+    }
 
     mutating func start(route: Route, conditions: Conditions, router: Router) {
         self = Self()
@@ -92,10 +122,11 @@ struct DiagnosticTimeline {
         guard let baseline = session?.baseline, session?.endedAt == nil else { return }
         session?.endedAt = .now
         session?.difference = router.since(baseline)
+        session?.calibration = counters
     }
 
     mutating func record(_ kind: Kind, durationMs: Int? = nil, at time: Double = ProcessInfo.processInfo.systemUptime) {
-        guard session?.endedAt == nil else { return }
+        if kind == .attempt, session?.endedAt != nil { return }
         switch kind {
         case .attempt: counters.attempts += 1
         case .wakeCandidate: counters.candidates += 1
@@ -144,39 +175,34 @@ struct DiagnosticReport: Encodable {
     let session: DiagnosticTimeline.Session?
     let events: [DiagnosticTimeline.Event]
 
-    @MainActor
-    func makeFile(now: Date = .now) throws -> URL {
+    func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(self)
+    }
+
+    func filename(now: Date = .now) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        let file = directory.appendingPathComponent("PLUSONE_Diagnostics_v\(version)_\(formatter.string(from: now)).json")
-        do {
-            try encoder.encode(self).write(to: file, options: [.atomic, .completeFileProtection])
-            return file
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
-        }
+        return "PLUSONE_Diagnostics_v\(version)_\(formatter.string(from: now)).json"
     }
 }
 
-struct DiagnosticShare: UIViewControllerRepresentable {
-    let file: URL
+struct DiagnosticDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.json]
+    let data: Data
 
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        sheet.completionWithItemsHandler = { _, _, _, _ in Self.clean(file) }
-        return sheet
+    init(report: DiagnosticReport) throws {
+        data = try report.encoded()
     }
 
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    init(configuration: ReadConfiguration) throws {
+        throw CocoaError(.fileReadUnsupportedScheme)
+    }
 
-    static func clean(_ file: URL) {
-        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

@@ -8,35 +8,19 @@ import Foundation
 // phrase stays `.unknown`, and a track request carries only the person's own
 // words so the existing `CatalogSearch`/`MusicCommand` layer decides the match.
 
-enum MusicGainCommand: Equatable {
-    case adjust(Int), set(Int), mute, unmute
-
-    static func parse(_ phrase: String) -> Self? {
-        guard !phrase.contains("«"), !phrase.contains("»"), !phrase.contains("\"") else { return nil }
-        let text = VoiceIntentParser.normalize(phrase)
-        if let value = text.split(separator: " ").last.flatMap({ Int($0) }),
-           text == "громкость \(value)", (0...100).contains(value) { return .set(value) }
-        if text.range(of: #"^громкость [0-9]{1,3} процент(?:а|ов)?$"#, options: .regularExpression) != nil,
-           let value = text.split(separator: " ").dropFirst().first.flatMap({ Int($0) }),
-           (0...100).contains(value) { return .set(value) }
-        switch text {
-        case "громче", "сделай громче", "погромче", "музыку погромче", "вот эта нормальная погромче": return .adjust(10)
-        case "тише", "сделай тише", "потише", "музыку потише": return .adjust(-10)
-        case "немного громче": return .adjust(5)
-        case "немного тише": return .adjust(-5)
-        case "без звука": return .mute
-        case "верни звук": return .unmute
-        default: return nil
-        }
+enum LegacyMusicGain {
+    static func remove(from defaults: UserDefaults) {
+        defaults.removeObject(forKey: "plusone.music.baseGain")
+        defaults.removeObject(forKey: "plusone.music.lastAudibleGain")
     }
 
-    func target(current: Int, audible: Int) -> Int {
-        switch self {
-        case let .adjust(delta): return min(100, max(0, current + delta))
-        case let .set(value): return min(100, max(0, value))
-        case .mute: return 0
-        case .unmute: return current > 0 ? current : min(100, max(1, audible))
-        }
+    static func requestsSystemVolume(_ phrase: String) -> Bool {
+        guard !phrase.contains("«"), !phrase.contains("»"), !phrase.contains("\"") else { return false }
+        let value = VoiceIntentParser.normalize(phrase)
+        return ["громче", "сделай громче", "погромче", "музыку погромче", "вот эта нормальная погромче",
+                "тише", "сделай тише", "потише", "музыку потише", "немного громче", "немного тише",
+                "без звука", "верни звук"].contains(value) ||
+            value.range(of: #"^громкость [0-9]{1,3}(?: процент(?:а|ов)?)?$"#, options: .regularExpression) != nil
     }
 }
 

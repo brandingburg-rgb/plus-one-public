@@ -308,7 +308,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.6.3 · голос",
+            "+ONE v10.6.4 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -333,7 +333,7 @@ struct VoiceDiagnostics: Equatable {
 }
 
 struct VoiceEndpoint {
-    var silence: TimeInterval = 1.1
+    var silence: TimeInterval = 1.45
     var noSpeech: TimeInterval = 5
     var maximum: TimeInterval = 14
     var finalWait: TimeInterval = 2
@@ -367,9 +367,37 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var earlyDucking: Task<Void, Never>?
     private var awaitingContinuation = false
     private var expectsShortReply = false
+    private var pendingCatalogChoice: (options: [CatalogTrack], deadline: Double)?
     private var conversationID = UUID()
     private var eventOrigin: Double?
-    @Published var diagnosticTimeline = DiagnosticTimeline()
+    @Published var diagnosticTimeline = DiagnosticTimeline() {
+        didSet {
+            guard let defaults = diagnosticDefaults else { return }
+            if diagnosticTimeline.events.isEmpty {
+                diagnosticTimeline.save(to: defaults)
+            } else if diagnosticCheckpoint == nil {
+                diagnosticCheckpoint = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled else { return }
+                    self?.saveDiagnostics()
+                }
+            }
+        }
+    }
+    private var diagnosticDefaults: UserDefaults?
+    private var diagnosticCheckpoint: Task<Void, Never>?
+
+    func loadDiagnostics(from defaults: UserDefaults) {
+        guard diagnosticDefaults == nil else { return }
+        diagnosticTimeline = .restore(from: defaults)
+        diagnosticDefaults = defaults
+    }
+
+    func saveDiagnostics() {
+        diagnosticCheckpoint?.cancel()
+        diagnosticCheckpoint = nil
+        if let diagnosticDefaults { diagnosticTimeline.save(to: diagnosticDefaults) }
+    }
     var followUpSeconds = 10
     var disableParty: (() -> Void)?
     private var conversation = ConversationContext()
@@ -382,6 +410,10 @@ final class VoiceSessionCoordinator: ObservableObject {
     var currentGameQuestion: (() -> EntertainmentEngine.Question?)?
     var entertainmentCommand: ((String, EntertainmentEngine.Question?) -> String?)?
     private var turnQuestion: EntertainmentEngine.Question?
+    private var gamePresentation: EntertainmentEngine.Question?
+    private var gameReadback = false
+    private var gameListening = false
+    var waitingForGameAnswer: Bool { gameListening && isCapturing }
     private var aiSettings: AISettings?
     private var aiHost: AIHost?
     private var cloudTurn: UUID?
@@ -413,7 +445,6 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var activeCommand: (MusicCommand, VoicePlaybackEvidence?)?
     private var attempts = 0
     private var listenAfterSpeech = false
-    private var choices: [CatalogTrack] = []
     private var turnStart = Date()
     private var recognitionStarted: TimeInterval?
     private var commandStarted: Date?
@@ -493,6 +524,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         followUp.cancel()
         awaitingContinuation = false
         expectsShortReply = false
+        pendingCatalogChoice = nil
         conversation.reset()
         conversationDeadline = 0
         modelDeadline = 0
@@ -580,7 +612,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     static func isAddressedFollowUp(_ phrase: String, expectsShortReply: Bool = false) -> Bool {
         let value = VoiceIntentParser.normalize(phrase)
         guard !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return false }
-        if MusicGainCommand.parse(phrase) != nil { return true }
+        if LegacyMusicGain.requestsSystemVolume(phrase) { return true }
         if ["а еще", "а еще один", "почему", "нет другую", "нет не эту", "давай русскую", "давай другой",
             "повтори правила", "следующий вопрос", "пропусти вопрос", "заверши игру",
             "что нибудь повеселее", "расскажи еще", "а теперь музыку"].contains(value) { return true }
@@ -709,7 +741,8 @@ final class VoiceSessionCoordinator: ObservableObject {
             (wakeCandidate != nil && followUp.isOpen && now < conversationDeadline)
         let quizReply = currentGameQuestion?() != nil &&
             ["ответ ", "правильный ответ ", "вариант "].contains { VoiceIntentParser.normalize(text).hasPrefix($0) }
-        let continuation = quizReply || Self.isAddressedFollowUp(text, expectsShortReply: expectsShortReply)
+        let choiceReply = pendingCatalogChoice.map { now < $0.deadline && Self.isChoiceReply(text, options: $0.options) } ?? false
+        let continuation = quizReply || choiceReply || Self.isAddressedFollowUp(text, expectsShortReply: expectsShortReply)
         let eligible = addressed != nil || revisedLocal || (namedContinuation && (!segment.final || continuation)) ||
             (followUpAllowed && continuation)
         guard eligible else {
@@ -801,7 +834,6 @@ final class VoiceSessionCoordinator: ObservableObject {
         turnQuestion = currentGameQuestion?()
         recognitionID = nil
         attempts = 0
-        choices = []
         listenAfterSpeech = false
         activeCommand = nil
         if diagnostics.sessionID != "—" {
@@ -844,7 +876,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     func start() {
         guard !state.isBusy else { return }
         suspendWake()
-        clearConversation()
+        if pendingCatalogChoice == nil { clearConversation() }
         conversationDeadline = ProcessInfo.processInfo.systemUptime + 120
         modelDeadline = conversationDeadline
         let id = beginTurn()
@@ -875,6 +907,29 @@ final class VoiceSessionCoordinator: ObservableObject {
             await self.quietMusic()
             guard self.sessionID == id, !Task.isCancelled else { return }
             self.speak(text)
+        }
+    }
+
+    func presentGameSpeech(_ text: String, question: EntertainmentEngine.Question?) {
+        stopGameSpeech()
+        guard !state.isBusy, foreground else { return }
+        suspendWake()
+        let id = beginTurn()
+        gamePresentation = question
+        gameReadback = true
+        state = .thinking
+        commandTask = Task { [weak self] in
+            guard let self, self.sessionID == id, !Task.isCancelled else { return }
+            await self.quietMusic()
+            guard self.sessionID == id, !Task.isCancelled else { return }
+            self.speak(text)
+        }
+    }
+
+    func stopGameSpeech() {
+        if gameReadback || gameListening || (state == .speaking && turnQuestion != nil) {
+            endTurn(reason: "game-question-changed", allowResume: true)
+            scheduleWake()
         }
     }
 
@@ -910,7 +965,7 @@ final class VoiceSessionCoordinator: ObservableObject {
             diagnostics.recognitionStart = ISO8601DateFormatter().string(from: Date())
             note("capture-start attempt=\(attempts) id=\(captureID)")
             audioCheckpoint("engine-start:before")
-            try speech.start(sessionID: captureID)
+            try speech.start(sessionID: captureID, requiresOnDevice: gameListening)
             audioCheckpoint("engine-start:after")
             refreshSpeechDiagnostics()
             if isCapturing { watchEndpoint(captureID) }
@@ -967,7 +1022,16 @@ final class VoiceSessionCoordinator: ObservableObject {
                 guard !Task.isCancelled, self.recognitionID == id, self.isCapturing,
                       let started = self.recognitionStarted else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                if let reason = self.endpoint.reason(now: now, since: started, hasText: !self.recognizedText.isEmpty) {
+                var policy = self.endpoint
+                if self.gameListening {
+                    policy.noSpeech = 15
+                    policy.maximum = 18
+                }
+                if let reason = policy.reason(now: now, since: started, hasText: !self.recognizedText.isEmpty) {
+                    if self.gameListening && self.recognizedText.isEmpty {
+                        self.endTurn(reason: "game-answer-timeout", allowResume: true)
+                        return
+                    }
                     self.finalizePhrase(reason)
                     return
                 }
@@ -1042,6 +1106,10 @@ final class VoiceSessionCoordinator: ObservableObject {
         commandTask?.cancel()
         aiHost?.cancel()
         cloudTurn = nil
+        if state == .speaking { diagnosticTimeline.record(.synthesisCancelled) }
+        gameReadback = false
+        gameListening = false
+        gamePresentation = nil
         clearConversation()
         if let (command, before) = activeCommand { router?.abandon(command, before: before) }
         activeCommand = nil
@@ -1080,31 +1148,49 @@ final class VoiceSessionCoordinator: ObservableObject {
             speak("Я не услышал фразу. Попробуй ещё раз.")
             return
         }
-        let intent = VoiceIntentParser.parse(text)
-        if !choices.isEmpty, intent != .finishConversation {
-            if intent == .repeatPrompt {
-                offerChoices(choices)
-            } else if let track = VoiceIntentParser.clarification(text, choices: choices) {
-                choices = []
-                play(track)
-            } else {
-                askAgain("Назови номер подходящей записи.", reason: "clarification-unmatched")
-            }
-            return
-        }
         processPhrase(text)
+    }
+
+    private static func isChoiceReply(_ text: String, options: [CatalogTrack]) -> Bool {
+        VoiceIntentParser.clarification(text, choices: options) != nil ||
+            ["вот этот", "вот эту", "этот", "эту"].contains(VoiceIntentParser.normalize(text))
     }
 
     private func processPhrase(_ text: String) {
         mark("routingStartedMs")
-        if let gain = MusicGainCommand.parse(text) {
-            diagnosticTimeline.record(.localCommand)
-            diagnostics.intent = "music-gain"
-            switch router?.perform(.musicGain(gain)) {
-            case .accepted: completeMusicGain(turn: sessionID, supported: true)
-            case .pending: break
-            default: completeMusicGain(turn: sessionID, supported: false)
+        if gameListening {
+            gameListening = false
+            guard let expected = turnQuestion, expected == currentGameQuestion?() else {
+                endTurn(reason: "game-question-changed", allowResume: true)
+                return
             }
+            if let reply = entertainmentCommand?(text, expected) {
+                speak(reply)
+            } else {
+                speak("Не разобрал вариант. Можно выбрать ответ на экране.")
+            }
+            return
+        }
+        if let choice = pendingCatalogChoice, VoiceIntentParser.parse(text) != .finishConversation {
+            if ProcessInfo.processInfo.systemUptime >= choice.deadline {
+                pendingCatalogChoice = nil
+            } else {
+                let normalized = VoiceIntentParser.normalize(text)
+                let named = choice.options.filter { VoiceIntentParser.normalize($0.title) == normalized }
+                if let track = VoiceIntentParser.clarification(text, choices: choice.options) ?? (named.count == 1 ? named.first : nil) {
+                    pendingCatalogChoice = nil
+                    play(track)
+                } else {
+                    offerChoices(choice.options)
+                }
+                return
+            }
+        }
+        if LegacyMusicGain.requestsSystemVolume(text) {
+            diagnosticTimeline.record(.localCommand)
+            diagnostics.intent = "system-volume-guidance"
+            continueAfterAnswer = partyEnabled
+            speak("Громкость меняется кнопками iPad или ползунком плеера.")
             return
         }
         if let reply = entertainmentCommand?(text, turnQuestion) {
@@ -1193,7 +1279,16 @@ final class VoiceSessionCoordinator: ObservableObject {
                 default: self.finishSilently()
                 }
             case let .fallback(reason, _, _):
-                self.diagnosticTimeline.record(.modelFailure)
+                let event: DiagnosticTimeline.Kind
+                switch reason {
+                case "empty-response": event = .modelEmpty
+                case "malformed-json": event = .modelMalformed
+                case "truncated-response": event = .modelTruncated
+                case "invalid-response": event = .modelSchemaRejected
+                case "transport", "timeout": event = .modelNetworkFailure
+                default: event = .modelFailure
+                }
+                self.diagnosticTimeline.record(event)
                 self.note("ai-failure=\(reason)")
                 self.continueAfterAnswer = reason != "rate-limited" && !self.conversation.isEmpty
                 self.speak(AISettings.userMessage(reason))
@@ -1260,20 +1355,6 @@ final class VoiceSessionCoordinator: ObservableObject {
         }
     }
 
-    var activeMusicGainTurn: UUID? { diagnostics.intent == "music-gain" ? sessionID : nil }
-
-    func completeMusicGain(turn: UUID?, supported: Bool) {
-        guard let turn, turn == sessionID, state == .thinking else { return }
-        if supported {
-            diagnostics.commandOutcome = VoiceCommandOutcome.accepted.rawValue
-            finishSilently()
-        } else {
-            diagnostics.commandOutcome = VoiceCommandOutcome.failed.rawValue
-            continueAfterAnswer = partyEnabled
-            speak("Эта запись не принимает управление громкостью в плеере.")
-        }
-    }
-
     private func play(_ track: CatalogTrack) {
         guard let reference = track.reference else { speak(VoiceLines.notFound); return }
         silentSuccess = policy.successIsSilent(.playQuery(""))
@@ -1281,7 +1362,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     private func offerChoices(_ options: [CatalogTrack]) {
-        choices = options
+        pendingCatalogChoice = (options, ProcessInfo.processInfo.systemUptime + Double(followUpSeconds) + 45)
         let labels = options.enumerated().map { index, track in
             let sharedLabel = options.contains {
                 $0.trackID != track.trackID && $0.artist == track.artist && $0.title == track.title
@@ -1289,8 +1370,14 @@ final class VoiceSessionCoordinator: ObservableObject {
             let edition = sharedLabel ? ", альбом \(track.albumID)" : ""
             return "\(index + 1). \(track.artist) — \(track.title)\(edition)"
         }
-        askAgain("Есть несколько вариантов. \(labels.joined(separator: ". ")). Назови номер.",
-                 reason: "catalog-choices")
+        let prompt = "Есть несколько вариантов. \(labels.joined(separator: ". ")). Назови номер."
+        if partyEnabled {
+            continueAfterAnswer = true
+            expectsShortReply = true
+            speak(prompt)
+        } else {
+            askAgain(prompt, reason: "catalog-choices")
+        }
     }
 
     private func askAgain(_ text: String, reason: String) {
@@ -1372,6 +1459,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func speak(_ text: String) {
         timer?.cancel()
+        interactionTimer?.cancel()
         answer = text
         if let commandStarted { diagnostics.commandMs = Int(Date().timeIntervalSince(commandStarted) * 1000) }
         diagnostics.answerMs = Int(Date().timeIntervalSince(turnStart) * 1000)
@@ -1395,8 +1483,9 @@ final class VoiceSessionCoordinator: ObservableObject {
         diagnostics.synthesis = "requested \(synthesis.voiceDescription)"
         note("ttsVolume=1.0")
         let id = sessionID
+        let deadline = Self.synthesisDeadline(for: text)
         timer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(12))
+            try? await Task.sleep(for: .seconds(deadline))
             guard !Task.isCancelled, let self, self.sessionID == id, self.state == .speaking else { return }
             self.finishSpeech(error: "synthesis-timeout")
         }
@@ -1408,11 +1497,37 @@ final class VoiceSessionCoordinator: ObservableObject {
         wakeNotBefore = ProcessInfo.processInfo.systemUptime + 0.6
         timer?.cancel()
         diagnostics.synthesis = error ?? "finished"
+        diagnosticTimeline.record(error == nil ? .synthesisFinished : .synthesisFailed)
         if let error {
             diagnostics.lastError = error
             synthesis.stop()
         }
         note("synthesis-\(diagnostics.synthesis)")
+        if gameReadback {
+            let expected = gamePresentation
+            gameReadback = false
+            gamePresentation = nil
+            release(allowResume: true, reason: "game-question-spoken")
+            if error == nil, let id = sessionID, let expected, expected == currentGameQuestion?() {
+                gameListening = true
+                turnQuestion = expected
+                state = .requestingPermission
+                commandTask = Task { [weak self] in
+                    guard let self else { return }
+                    try? await Task.sleep(for: .milliseconds(650))
+                    guard !Task.isCancelled, self.sessionID == id else { return }
+                    do {
+                        try await self.speech.prepare()
+                        guard self.sessionID == id, expected == self.currentGameQuestion?() else { return }
+                        await self.capture(turn: id)
+                    } catch {
+                        guard self.sessionID == id else { return }
+                        self.endTurn(reason: "game-capture-unavailable", allowResume: true)
+                    }
+                }
+                return
+            }
+        }
         if listenAfterSpeech, error == nil, let id = sessionID {
             listenAfterSpeech = false
             state = .requestingPermission
@@ -1424,6 +1539,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         recognitionID = nil
         interactionTimer?.cancel()
         release(allowResume: true, reason: error ?? "finished")
+        gameListening = false
         recognizedText = ""
         state = .idle
         if error == nil, continueAfterAnswer, partyEnabled {
@@ -1437,6 +1553,10 @@ final class VoiceSessionCoordinator: ObservableObject {
             clearConversation()
         }
         scheduleWake()
+    }
+
+    static func synthesisDeadline(for text: String) -> Double {
+        min(90, max(12, 7 + Double(text.count) / 7))
     }
 
     /// Closes a turn after an obvious music action succeeded without speaking

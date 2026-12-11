@@ -60,25 +60,18 @@ function player(pathname = '/iframe/album/123', playButtons = [], rowButtons = [
     };
 }
 
-test('changing the music base while ducked restores the new base and survives a new element', () => {
+test('the old app gain cannot persist into a new page or bypass the ducking lease', () => {
     const { run, MediaElement, send, elapse } = player();
-    const first = Object.assign(new MediaElement(), { volume: 1, paused: false, currentTime: 42 });
+    const first = Object.assign(new MediaElement(), { volume: 1, paused: false });
     send('playing', first);
-    assert.equal(run('music-gain', 80), true);
-    run('duck-begin', [1, 15]);
+    run('music-gain', 35);
+    assert.equal(first.volume, 1);
+    assert.equal(run('duck-begin', [1, 15]).status, 'fading-down');
     elapse(350);
-    assert.equal(run('music-gain', 60), true);
-    assert.ok(Math.abs(first.volume - 0.09) < 1e-6);
+    assert.ok(Math.abs(first.volume - 0.15) < 1e-6);
     run('duck-end', 1);
-    elapse(550);
-    assert.equal(first.volume, 0.6);
-    const second = Object.assign(new MediaElement(), { volume: 1, paused: false, currentTime: 1 });
-    send('playing', second);
-    assert.equal(second.volume, 0.6);
-    assert.equal(run('music-gain', 101), false);
-    assert.equal(run('music-gain', 0), true);
-    assert.equal(second.volume, 0);
-    assert.equal(second.paused, false);
+    elapse(525);
+    assert.equal(first.volume, 1);
 });
 
 for (const [base, percent, target] of [[1, 20, 0.2], [0.8, 20, 0.16], [1, 15, 0.15],

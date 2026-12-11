@@ -116,7 +116,7 @@ struct PartyCard: Equatable {
 }
 
 struct EntertainmentEngine {
-    struct Question: Equatable {
+    struct Question: Hashable {
         let session: UUID
         let turn: Int
         let id: String
@@ -137,7 +137,10 @@ struct EntertainmentEngine {
     var player: Int { scores.isEmpty ? 0 : turn % scores.count }
     var card: PartyCard? { deck.indices.contains(turn) ? deck[turn] : nil }
     var question: Question? {
-        guard phase == .playing, game == .quiz, !roundComplete, let id = card?.id else { return nil }
+        roundComplete ? nil : activeQuestion
+    }
+    var activeQuestion: Question? {
+        guard phase == .playing, game == .quiz, let id = card?.id else { return nil }
         return Question(session: sessionID, turn: turn, id: id)
     }
 
@@ -223,12 +226,18 @@ struct EntertainmentEngine {
 
 struct EntertainmentView: View {
     @Binding var engine: EntertainmentEngine
-    let speak: (String) -> Void
+    let speak: (String, EntertainmentEngine.Question?) -> Void
+    let stopVoice: () -> Void
+    let voiceBusy: () -> Bool
+    let waitingForAnswer: Bool
     @State private var game: PartyGame = .quiz
     @State private var category = 8
     @State private var people = 2
     @State private var questionCount = 15
     @AppStorage("plusone.games.automaticSpeech") private var automaticSpeech = false
+    @AppStorage("plusone.games.automaticAdvance") private var automaticAdvance = true
+    @State private var voiceConsent = false
+    @State private var askingConsent = false
 
     private var availableCards: Int { PartyCard.deck(for: game, category: category).count }
 
@@ -248,6 +257,25 @@ struct EntertainmentView: View {
         }
         .buttonStyle(.bordered)
         .accessibilityIdentifier("entertainment.screen")
+        .onDisappear { stopVoice(); voiceConsent = false }
+        .confirmationDialog("Включить голосовое ведение?", isPresented: $askingConsent, titleVisibility: .visible) {
+            Button("Все согласны · начать") { voiceConsent = true; startGame() }
+            Button("Начать без микрофона") { voiceConsent = false; startGame() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("После вопроса микрофон ненадолго откроется для ответа. +ONE не сохраняет аудиозапись.")
+        }
+        .task(id: engine.roundComplete && automaticAdvance ? engine.activeQuestion : nil) {
+            guard engine.roundComplete, automaticAdvance, let question = engine.activeQuestion else { return }
+            for _ in 0..<80 {
+                if !voiceBusy() { break }
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+            }
+            try? await Task.sleep(for: .milliseconds(2300))
+            guard !Task.isCancelled, engine.activeQuestion == question, engine.roundComplete else { return }
+            advanceRound()
+        }
     }
 
     private var setup: some View {
@@ -272,10 +300,13 @@ struct EntertainmentView: View {
                     .font(.caption)
             }
             Stepper("Участников: \(people)", value: $people, in: 1...6)
-            Toggle("Автоматически озвучивать вопросы", isOn: $automaticSpeech)
+            if game == .quiz {
+                Toggle("Голосовой ведущий", isOn: $automaticSpeech)
+                Toggle("Автоматически перейти после ответа", isOn: $automaticAdvance)
+            }
             Button("Начать игру") {
-                engine.start(game, category: category, people: people, length: game == .quiz ? questionCount : nil)
-                announce(withRules: true)
+                if game == .quiz && automaticSpeech { askingConsent = true }
+                else { startGame() }
             }
                 .accessibilityIdentifier("entertainment.start")
                 .disabled(availableCards == 0)
@@ -299,7 +330,8 @@ struct EntertainmentView: View {
                 if engine.deadline != nil { Button("Угадали") { engine.guessed() } }
             } else {
                 Text(card.text).font(.title.bold())
-                Button("Озвучить вопрос") { speak(card.spokenQuestion) }
+                if waitingForAnswer { Text("Жду ваш ответ").accessibilityIdentifier("entertainment.waiting") }
+                Button("Озвучить вопрос") { speak(card.spokenQuestion, voiceConsent ? engine.question : nil) }
                 ForEach(card.choices.indices, id: \.self) { index in
                     answerButton(card, index: index)
                 }
@@ -308,8 +340,8 @@ struct EntertainmentView: View {
                 }
             }
             HStack {
-                Button(engine.roundComplete ? "Следующий раунд" : "Пропустить") { engine.advance(); announce() }
-                Button("Завершить игру") { engine.finish(); announce() }.accessibilityIdentifier("entertainment.finish")
+                Button(engine.roundComplete ? "Следующий раунд" : "Пропустить") { advanceRound() }
+                Button("Завершить игру") { stopVoice(); engine.finish(); announce() }.accessibilityIdentifier("entertainment.finish")
             }
         }
     }
@@ -318,9 +350,11 @@ struct EntertainmentView: View {
         let correct = engine.roundComplete && index == card.correct
         let wrong = engine.roundComplete && engine.selection == index && index != card.correct
         return Button {
+            guard !engine.roundComplete else { return }
+            stopVoice()
             engine.answer(index)
-            if automaticSpeech, let valid = card.correct {
-                speak(index == valid ? "Верно!" : "Верный вариант — \(card.choices[valid]).")
+            if voiceConsent, let valid = card.correct {
+                speak(index == valid ? "Верно!" : "Верный вариант — \(card.choices[valid]).", nil)
             }
         } label: {
             Label(card.choices[index], systemImage: correct ? "checkmark.circle.fill" : wrong ? "xmark.circle.fill" : "circle")
@@ -332,17 +366,28 @@ struct EntertainmentView: View {
     }
 
     private func announce(withRules: Bool = false) {
-        guard automaticSpeech, engine.game != .charades else { return }
-        if engine.phase == .finished { speak("Игра завершена."); return }
+        guard voiceConsent, engine.game == .quiz else { return }
+        if engine.phase == .finished { speak("Игра завершена.", nil); voiceConsent = false; return }
         guard let card = engine.card else { return }
-        speak((withRules ? engine.game.rules + " " : "") + card.spokenQuestion)
+        speak((withRules ? engine.game.rules + " " : "") + card.spokenQuestion, engine.question)
+    }
+
+    private func startGame() {
+        engine.start(game, category: category, people: people, length: game == .quiz ? questionCount : nil)
+        announce(withRules: true)
+    }
+
+    private func advanceRound() {
+        stopVoice()
+        engine.advance()
+        announce()
     }
 
     private var results: some View {
         Group {
             Text("Игра завершена").font(.title2.bold())
             ForEach(engine.scores.indices, id: \.self) { Text("Участник \($0 + 1) · \(engine.scores[$0]) очк.") }
-            Button("К списку игр") { engine = EntertainmentEngine() }
+            Button("К списку игр") { stopVoice(); engine = EntertainmentEngine(); voiceConsent = false }
         }
     }
 }

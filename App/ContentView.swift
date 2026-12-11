@@ -7,6 +7,7 @@ import MediaPlayer
 import NaturalLanguage
 import Translation
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Track identity
 
@@ -758,7 +759,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6.3 · поиск",
+            "+ONE v10.6.4 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -1455,48 +1456,6 @@ final class OneMusicLoginTest:
     private var duckingSerial = 0
     private(set) var duckingLease: Int?
     private var duckingPercent: Int?
-    private var preferredMusicGain: Int?
-
-    func setMusicGain(_ value: Int, completion: ((Bool) -> Void)? = nil) {
-        preferredMusicGain = min(100, max(0, value))
-        guard isWidget else { completion?(false); return }
-        let document = generation
-        web.evaluateJavaScript("window.__plusOneMediaProbe?.run('music-gain', \(musicGainSeed))") { [weak self] result, _ in
-            completion?(self?.generation == document && (result as? Bool == true))
-        }
-    }
-
-    private var musicGainSeed: String { preferredMusicGain.map(String.init) ?? "null" }
-
-    func reserveDuckingLease(percent: Int) -> Int {
-        duckingSerial += 1
-        duckingLease = duckingSerial
-        duckingPercent = percent
-        return duckingSerial
-    }
-
-    func releaseDuckingLease(_ lease: Int) {
-        if duckingLease == lease {
-            duckingLease = nil
-            duckingPercent = nil
-        }
-    }
-
-    private var duckingSeed: String {
-        if let duckingLease, let duckingPercent { return "[\(duckingLease),\(duckingPercent)]" }
-        return "null"
-    }
-
-    func ducking(_ command: String, lease: Int) async -> MediaDuckingReport? {
-        guard isWidget else { return nil }
-        let token = generation
-        let argument = command == "begin" ? duckingSeed : String(lease)
-        let script = "JSON.stringify(window.__plusOneMediaProbe?.run('duck-\(command)', \(argument)) ?? null)"
-        let result = try? await web.evaluateJavaScript(script)
-        guard token == generation, let raw = result as? String else { return nil }
-        return try? JSONDecoder().decode(MediaDuckingReport.self, from: Data(raw.utf8))
-    }
-
     var preparePlaybackAudio: (() -> Void)?
 
     func voiceMediaCheckpoint(resumeFrom checkpoint: VoiceMediaCheckpoint? = nil) async -> VoiceMediaCheckpoint? {
@@ -1745,7 +1704,6 @@ final class OneMusicLoginTest:
       let duckEnabled = false;
       let duckTimer = null;
       let duckEntry = null;
-      let musicGain = { base: null };
       let duckReport = { status: 'idle' };
       const lastMediaPause = new WeakMap();
       const voiceDocument = Date.now().toString(36) + Math.random().toString(36).slice(2);
@@ -1798,26 +1756,6 @@ final class OneMusicLoginTest:
         entry.from = entry.last;
         duckReport.status = transfer ? 'ducked' : 'fading-down';
         tickDucking();
-      }
-
-      function setMusicGain(value) {
-        if (!Number.isInteger(value) || value < 0 || value > 100) return false;
-        musicGain.base = value / 100;
-        const media = activeMedia;
-        if (!media || media.ended) return false;
-        const entry = duckEntry?.media === media ? duckEntry : null;
-        if (entry) {
-          const effective = musicGain.base * (duckEnabled ? duckingFactor : 1);
-          if (!writeDuckVolume(entry, effective)) return false;
-          entry.base = musicGain.base;
-          entry.from = entry.target = effective;
-          duckReport.base = entry.base;
-          return true;
-        }
-        try {
-          media.volume = musicGain.base;
-          return volumeMatches(media.volume, musicGain.base);
-        } catch (_) { return false; }
       }
 
       function tickDucking() {
@@ -1920,11 +1858,9 @@ final class OneMusicLoginTest:
         if (!mediaStarted.has(media)) {
           mediaStarted.set(media, { time: Date.now(), title: meta?.title, artist: meta?.artist });
         }
-        const changedMedia = activeMedia !== media;
         activeMedia = media;
         activeMetadata = meta?.title && meta?.artist ? { title: meta.title, artist: meta.artist } : null;
         if (!activeMediaIDs.has(media)) activeMediaIDs.set(media, ++activeMediaSerial);
-        if (changedMedia && musicGain.base !== null) setMusicGain(Math.round(musicGain.base * 100));
         attachDucking(media, duckEntry !== null || duckReport.status === 'no-element');
       }
       function seeking(event) {
@@ -2197,7 +2133,6 @@ final class OneMusicLoginTest:
       function run(action, seek) {
 
         if (action.startsWith('duck-')) return musicDucking(action.slice(5), seek);
-        if (action === 'music-gain') return setMusicGain(seek);
         if (action === 'voice-sample' || action === 'voice-resume') {
           const current = snapshot();
           const result = { document: voiceDocument, media: current.mediaIdentity, seconds: current.mediaSeconds,
@@ -3091,8 +3026,6 @@ final class OneMusicLoginTest:
           }
 
           const duckingSeed = \#(duckingSeed);
-          const musicGainSeed = \#(musicGainSeed);
-          if (musicGainSeed !== null) window.__plusOneMediaProbe.run('music-gain', musicGainSeed);
           if (duckingSeed) window.__plusOneMediaProbe.run('duck-begin', duckingSeed);
 
           return JSON.stringify(
@@ -5032,8 +4965,6 @@ enum MusicCommand {
     case pause, resume, next, previous
     case seekTo(Double)
     case setTrackPreference(liked: Bool)
-    case volume
-    case musicGain(MusicGainCommand)
     case screen(OneScreen)
     case like
     case dislike
@@ -5049,7 +4980,6 @@ enum MusicCommandResult {
     case accepted, searching, unavailable
     /// A command was accepted but its real outcome is not confirmed yet.
     case pending
-    case systemVolume(Float)
     case status(track: SongKey?, playing: Bool, queue: [YandexTrackReference])
     case flow(SmartFlowStatus)
 }
@@ -5113,12 +5043,28 @@ protocol MusicCommandHandling {
 }
 
 private struct SystemVolumeControl: UIViewRepresentable {
-    var tint: Color? = nil
+    let tint: Color
 
     func makeUIView(context: Context) -> MPVolumeView {
         let view = MPVolumeView(frame: .zero)
         view.showsRouteButton = false
-        view.tintColor = tint.map { UIColor($0) }
+        view.accessibilityLabel = "Системная громкость"
+        let color = UIColor(tint)
+        view.tintColor = color
+        let thumb = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
+            context.cgContext.setFillColor(color.cgColor)
+            context.cgContext.fillEllipse(in: CGRect(x: 2, y: 2, width: 20, height: 20))
+        }.withRenderingMode(.alwaysOriginal)
+        func track(_ fill: UIColor) -> UIImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 7, height: 6)).image { context in
+                context.cgContext.setFillColor(fill.cgColor)
+                UIBezierPath(roundedRect: CGRect(x: 0, y: 1, width: 7, height: 4), cornerRadius: 2).fill()
+            }.withRenderingMode(.alwaysOriginal)
+                .resizableImage(withCapInsets: UIEdgeInsets(top: 0, left: 3, bottom: 0, right: 3), resizingMode: .stretch)
+        }
+        view.setVolumeThumbImage(thumb, for: .normal)
+        view.setMinimumVolumeSliderImage(track(color), for: .normal)
+        view.setMaximumVolumeSliderImage(track(color.withAlphaComponent(0.25)), for: .normal)
         return view
     }
 
@@ -5126,16 +5072,11 @@ private struct SystemVolumeControl: UIViewRepresentable {
         CGSize(width: min(220, max(0, proposal.width ?? 220)), height: 36)
     }
 
-    func updateUIView(_ view: MPVolumeView, context: Context) {
-        view.showsRouteButton = false
-        if let tint {
-            view.tintColor = UIColor(tint)
-        }
-    }
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
 
 private enum MusicPanel {
-    case settings, queue, volume
+    case settings, queue
 }
 @MainActor
 struct ContentView: View, MusicCommandHandling {
@@ -5146,8 +5087,9 @@ struct ContentView: View, MusicCommandHandling {
     @StateObject private var karaoke: KaraokeStore
     @StateObject private var voice: VoiceSessionCoordinator
     @State private var diagnosticConditions: DiagnosticTimeline.Conditions = .near
-    @State private var diagnosticFile: URL?
-    @State private var sharingDiagnostics = false
+    @State private var diagnosticDocument: DiagnosticDocument?
+    @State private var diagnosticFilename = "PLUSONE_Diagnostics"
+    @State private var exportingDiagnostics = false
     @State private var diagnosticExportFailed = false
     @State private var diagnosticLaunchTime: Double?
     @State private var entertainment = EntertainmentEngine()
@@ -5161,9 +5103,7 @@ struct ContentView: View, MusicCommandHandling {
     @State private var lastDuckingEvent = ""
     @AppStorage("plusone.experimentalMusicDucking") private var experimentalMusicDucking = true
     @AppStorage("plusone.persistentAudioSession") private var persistentAudioSession = true
-    @AppStorage("plusone.musicDuckingPercent") private var musicDuckingPercent = 20
-    @AppStorage("plusone.music.baseGain") private var musicBaseGain = 100
-    @AppStorage("plusone.music.lastAudibleGain") private var lastAudibleGain = 100
+    private let musicDuckingPercent = 15
     @State private var skipDislikedAfterVoice = false
     @State private var voiceRecovering = false
     @State private var voiceRecoveryOwner: UUID?
@@ -5719,25 +5659,6 @@ struct ContentView: View, MusicCommandHandling {
             test.seek(to: seconds, song: song)
         case let .setTrackPreference(liked):
             guard updateLike(liked) else { return .unavailable }
-        case .volume:
-            musicPanel = .volume
-            showsMusicPanel = true
-            return .systemVolume(AVAudioSession.sharedInstance().outputVolume)
-        case let .musicGain(command):
-            let value = command.target(current: musicBaseGain, audible: lastAudibleGain)
-            #if DEBUG && targetEnvironment(simulator)
-            if OneMusicLoginTest.usesMockPlayback {
-                updateMusicGain(value)
-                return .accepted
-            }
-            #endif
-            guard test.isWidget else { return .unavailable }
-            let turn = voice.activeMusicGainTurn
-            test.setMusicGain(value) { supported in
-                if supported { updateMusicGain(value, apply: false) }
-                voice.completeMusicGain(turn: turn, supported: supported)
-            }
-            return .pending
         case let .screen(tab):
             screen = tab
         case .like:
@@ -5859,7 +5780,6 @@ struct ContentView: View, MusicCommandHandling {
             for track in backup.queue.compactMap(YandexTrackReference.init) { queue.add(track) }
         }
         preferences.mergeBackup(favorites: backup.favorites, dislikes: backup.dislikes)
-        musicDuckingPercent = backup.duckingPercent
         followUpSeconds = backup.followUpSeconds
         gamesFinished = max(gamesFinished, backup.gamesFinished)
     }
@@ -5893,7 +5813,7 @@ struct ContentView: View, MusicCommandHandling {
             return "duckingMode=temporaryPause fallbackReason=disabled \(pauseMusicForVoice())"
         }
         let wasPlaying = test.isPlaying
-        let percent = min(40, max(10, (musicDuckingPercent + 2) / 5 * 5))
+        let percent = musicDuckingPercent
         let lease = test.reserveDuckingLease(percent: percent)
         duckingLease = lease
         let initial = await test.ducking("begin", lease: lease)
@@ -6259,14 +6179,16 @@ struct ContentView: View, MusicCommandHandling {
         cancelFlowSearch()
         preparingSelection = true
         defer { preparingSelection = false }
-        for (index, candidate) in selection.candidates.prefix(3).enumerated() {
+        let sourceArtist = selection.kind == .similar ? currentSong.map { VoiceIntentParser.normalize($0.artist) } : nil
+        let candidates = selection.candidates.filter { VoiceIntentParser.normalize($0.artist) != sourceArtist }
+        for (index, candidate) in candidates.prefix(3).enumerated() {
             guard stillCurrent(), !Task.isCancelled, !search.isBusy else { return 0 }
             let tracks = await readThemeCatalog(candidate.query)
             guard stillCurrent(), !Task.isCancelled else { return 0 }
             guard let track = ThemeRefill.match(candidate, in: tracks) else { continue }
             let added = installVoiceSelection(selection, confirmed: [track])
             if added > 0 {
-                themeRefill.pending = Array(selection.candidates.dropFirst(index + 1))
+                themeRefill.pending = Array(candidates.dropFirst(index + 1))
                 return added
             }
         }
@@ -6284,6 +6206,7 @@ struct ContentView: View, MusicCommandHandling {
             autoReserve = oldReserve
         } else {
             themeRefill = ThemeRefill()
+            themeRefill.seed(selection, sourceArtist: currentSong?.artist)
             if selection.kind == .artist && confirmed.allSatisfy({ $0.matchesArtist(selection.label) }) {
                 themeRefill.useOnlyArtist(selection.label)
             } else {
@@ -6343,8 +6266,10 @@ struct ContentView: View, MusicCommandHandling {
                     }
                     return
                 }
+                let started = ProcessInfo.processInfo.systemUptime
                 let rows = await readThemeCatalog(query.text)
                 guard !Task.isCancelled, themeOwner == owner else { return }
+                voice.diagnosticTimeline.record(.musicRefill, durationMs: Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
                 let accepted = query.confirmed(in: rows)
                 let added = buildReserve(from: accepted)
                 if added > 0 {
@@ -6944,27 +6869,14 @@ struct ContentView: View, MusicCommandHandling {
     /// The compact system volume control. It is the standard MPVolumeView, so it
     /// reflects the real system volume and follows the hardware buttons, but it
     /// is deliberately narrower than the seek bar so the two are not confused.
-    private func updateMusicGain(_ value: Int, apply: Bool = true) {
-        if value == 0, musicBaseGain > 0 { lastAudibleGain = musicBaseGain }
-        if value > 0 { lastAudibleGain = value }
-        musicBaseGain = value
-        if apply { test.setMusicGain(value) }
-    }
-
     private var compactVolume: some View {
         HStack(spacing: 12) {
             Image(systemName: "speaker.fill")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            Slider(
-                value: Binding(get: { Double(musicBaseGain) }, set: { updateMusicGain(Int($0.rounded())) }),
-                in: 0...100, step: 1
-            )
-                .tint(amber)
-                .accessibilityLabel("Громкость музыки")
-                .frame(maxWidth: 220)
-                .frame(height: 36)
+            SystemVolumeControl(tint: amber)
+                .frame(width: 220, height: 36)
 
             Image(systemName: "speaker.wave.3.fill")
                 .font(.caption)
@@ -7305,9 +7217,6 @@ struct ContentView: View, MusicCommandHandling {
                 (!test.ready || !test.isWidget || test.busy)
             )
 
-            // A compact volume control, visually smaller than the seek bar.
-            compactVolume
-                .padding(.top, 2)
             if let message = flowStatusMessage {
                 Text(message)
                     .font(.caption)
@@ -7387,7 +7296,7 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6.3")
+            Text("+ONE / WebKit v10.6.4")
 
                 .font(.headline.italic())
 
@@ -7469,7 +7378,6 @@ struct ContentView: View, MusicCommandHandling {
                 }
                 Button("Поиск и очередь") { musicPanel = .queue }
                 NavigationLink("Резервная копия") { LocalBackupView(snapshot: localBackup, apply: importBackup) }
-                Button("Громкость") { perform(.volume) }
                 Button("Тестовый альбом") {
                     showsMusicPanel = false
                     queueNavigation.leaveWidget()
@@ -7533,6 +7441,14 @@ struct ContentView: View, MusicCommandHandling {
                 }
             }
             .navigationTitle("Настройки")
+            .fileExporter(isPresented: $exportingDiagnostics, document: diagnosticDocument,
+                          contentType: .json, defaultFilename: diagnosticFilename) { result in
+                diagnosticDocument = nil
+                if case .failure = result { diagnosticExportFailed = true }
+            }
+            .alert("Не удалось сохранить диагностику", isPresented: $diagnosticExportFailed) {
+                Button("OK", role: .cancel) {}
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Готово") { showsMusicPanel = false }
@@ -7662,18 +7578,6 @@ struct ContentView: View, MusicCommandHandling {
             settingsPanel
         case .queue:
             musicQueueSheet
-        case .volume:
-            NavigationStack {
-                SystemVolumeControl()
-                    .padding()
-                    .navigationTitle("Громкость")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Готово") { showsMusicPanel = false }
-                        }
-                    }
-            }
-            .presentationDetents([.height(150)])
         }
     }
 
@@ -7687,7 +7591,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6.3 · воспроизведение",
+            "+ONE v10.6.4 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -7725,8 +7629,8 @@ struct ContentView: View, MusicCommandHandling {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.3",
-            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "18",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.4",
+            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "19",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
             capture: .init(microphoneAvailable: AVAudioApplication.shared.recordPermission == .granted,
@@ -7762,25 +7666,18 @@ struct ContentView: View, MusicCommandHandling {
                     voice.diagnosticTimeline.start(route: diagnosticRoute, conditions: diagnosticConditions, router: .init(aiSettings.sessionUsage))
                 }
             }
-            Button("Экспортировать диагностику") {
+            Button("Сохранить диагностику в Файлы") {
                 do {
-                    diagnosticFile = try diagnosticReport.makeFile()
-                    sharingDiagnostics = true
+                    let report = diagnosticReport
+                    diagnosticDocument = try DiagnosticDocument(report: report)
+                    diagnosticFilename = report.filename()
+                    exportingDiagnostics = true
                 } catch {
                     diagnosticExportFailed = true
                 }
             }
             .accessibilityIdentifier("diagnostics.export")
             Button("Очистить диагностику", role: .destructive) { voice.diagnosticTimeline = .init() }
-        }
-        .sheet(isPresented: $sharingDiagnostics, onDismiss: {
-            if let diagnosticFile { DiagnosticShare.clean(diagnosticFile) }
-            diagnosticFile = nil
-        }) {
-            if let diagnosticFile { DiagnosticShare(file: diagnosticFile) }
-        }
-        .alert("Не удалось подготовить диагностику", isPresented: $diagnosticExportFailed) {
-            Button("OK", role: .cancel) {}
         }
     }
 
@@ -7855,10 +7752,6 @@ struct ContentView: View, MusicCommandHandling {
             Toggle("Единая аудиосессия", isOn: $persistentAudioSession)
                 .disabled(!canChangeAudioMode || !experimentalMusicDucking)
                 .accessibilityIdentifier("diagnostics.persistentAudioSession")
-            Stepper("Громкость музыки при разговоре · \(musicDuckingPercent)%", value: $musicDuckingPercent,
-                    in: 10...40, step: 5)
-                .disabled(voice.state.isBusy || !experimentalMusicDucking)
-                .accessibilityIdentifier("diagnostics.musicDuckingPercent")
 
             wakeWordSection
 
@@ -7955,21 +7848,22 @@ struct ContentView: View, MusicCommandHandling {
         VStack(spacing: 10) {
             topBar
 
-            if voice.state.isBusy {
-                HStack(spacing: 8) {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(amber)
-                    Text("Плюсик: \(voice.state.label)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("voice.header.state")
-                    Spacer()
-                    if voice.isCapturing { Button("Готово") { voice.stopListening() } }
-                    Button("Отменить") { voice.cancel() }
-                        .font(.caption)
-                        .buttonStyle(.bordered)
+            Color.clear.frame(height: 34).overlay {
+                if voice.state.isBusy {
+                    HStack(spacing: 8) {
+                        Image(systemName: "waveform").foregroundStyle(amber)
+                        Text("Плюсик: \(voice.state.label)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("voice.header.state")
+                        Spacer()
+                        if voice.isCapturing { Button("Готово") { voice.stopListening() } }
+                        Button("Отменить") { voice.cancel() }
+                            .font(.caption)
+                            .buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal, 20)
                 }
-                .padding(.horizontal, 20)
             }
 
             if !test.showOriginal && screen == .music {
@@ -7992,7 +7886,9 @@ struct ContentView: View, MusicCommandHandling {
             case .karaoke:
                 karaokeScreen
             case .entertainment:
-                EntertainmentView(engine: $entertainment, speak: { voice.previewVoice($0) })
+                EntertainmentView(engine: $entertainment, speak: voice.presentGameSpeech,
+                                  stopVoice: voice.stopGameSpeech, voiceBusy: { voice.state.isBusy },
+                                  waitingForAnswer: voice.waitingForGameAnswer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(wine)
             }
@@ -8056,6 +7952,7 @@ struct ContentView: View, MusicCommandHandling {
                 if screen == .karaoke || test.showOriginal || showSearchPreview || search.state != .idle {
                     playerControls
                 }
+                compactVolume
                 tabBar
                 if showDiagnostics { diagnosticPanel }
             }
@@ -8164,7 +8061,9 @@ struct ContentView: View, MusicCommandHandling {
         .onAppear {
 
             configureVoice()
-            if musicBaseGain != 100 { test.setMusicGain(musicBaseGain) }
+            voice.loadDiagnostics(from: .standard)
+            LegacyMusicGain.remove(from: .standard)
+            voice.setParty(enabled: wakeWord.enabled, foreground: scenePhase == .active, module: wakeWord.diagnostics.primary.module)
             test.startOnce()
         }
 
@@ -8201,6 +8100,7 @@ struct ContentView: View, MusicCommandHandling {
         .onChange(of: scenePhase) { _, phase in
             voice.setParty(enabled: wakeWord.enabled, foreground: phase == .active, module: wakeWord.diagnostics.primary.module)
             if phase == .background {
+                voice.saveDiagnostics()
                 aiSettings.cancelCheck()
                 invalidateVoiceRecovery(reason: "background")
                 voice.handleInterruption(reason: "background")

@@ -24,10 +24,22 @@ struct ThemeRefill {
     var verifiedBacklog: [CatalogTrack] = []
     private(set) var artists: [String] = []
     private var searched: Set<String> = []
+    private var nextGeneration: [String] = []
+    private var excludedArtist: String?
 
     var hasWork: Bool {
         !verifiedBacklog.isEmpty || !pending.isEmpty ||
-            artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) }
+            !nextGeneration.isEmpty || artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) }
+    }
+
+    mutating func seed(_ selection: MusicSelection, sourceArtist: String?) {
+        guard selection.kind != .artist else { return }
+        if selection.kind == .similar { excludedArtist = sourceArtist.map(VoiceIntentParser.normalize) }
+        var distinct = Set<String>()
+        nextGeneration = (selection.relatedArtists ?? []).filter {
+            let normalized = VoiceIntentParser.normalize($0)
+            return normalized != excludedArtist && distinct.insert(normalized).inserted
+        }
     }
 
     mutating func useOnlyArtist(_ artist: String) {
@@ -42,7 +54,10 @@ struct ThemeRefill {
         let incoming = tracks.flatMap { track in
             if let first = track.artistCredits?.first { return [first] }
             return track.artist.contains(",") ? [] : [track.artist]
-        }.filter { MusicSelection.safe($0, limit: 80) && queued.insert(VoiceIntentParser.normalize($0)).inserted }
+        }.filter {
+            let normalized = VoiceIntentParser.normalize($0)
+            return normalized != excludedArtist && MusicSelection.safe($0, limit: 80) && queued.insert(normalized).inserted
+        }
         let preferred = Set(favorites.map(VoiceIntentParser.normalize))
         artists.append(contentsOf: incoming.filter { preferred.contains(VoiceIntentParser.normalize($0)) })
         artists.append(contentsOf: incoming.filter { !preferred.contains(VoiceIntentParser.normalize($0)) })
@@ -51,6 +66,11 @@ struct ThemeRefill {
 
     mutating func next() -> Query? {
         if !pending.isEmpty { return .candidate(pending.removeFirst()) }
+        if let direction = nextGeneration.first {
+            nextGeneration.removeFirst()
+            if searched.insert(VoiceIntentParser.normalize(direction)).inserted { return .artist(direction) }
+            return next()
+        }
         guard let artist = artists.first(where: { !searched.contains(VoiceIntentParser.normalize($0)) }) else { return nil }
         searched.insert(VoiceIntentParser.normalize(artist))
         return .artist(artist)

@@ -45,22 +45,46 @@ final class EntertainmentTests: XCTestCase {
     }
 
     @MainActor
-    func testDiagnosticFileContainsOnlyExplicitFieldsAndCanBeRemoved() throws {
-        let report = DiagnosticReport(version: "10.6.3", build: "18", system: "26.2", deviceFamily: "iPad",
+    func testDiagnosticDocumentContainsOnlyExplicitFields() throws {
+        let report = DiagnosticReport(version: "10.6.4", build: "19", system: "26.2", deviceFamily: "iPad",
             capture: .init(microphoneAvailable: true, recognitionActive: false, engineRunning: false,
                            awaitingName: false, awaitingReply: false, route: .builtIn),
             playback: .init(playing: false, queueCount: 2, reserveCount: 0, artistCount: 0,
                             completedSongs: 0, launchFailures: 0, navigationPending: false),
             router: .init(), completedGames: 1, wake: .init(), session: nil, events: [])
-        let file = try report.makeFile()
-        defer { DiagnosticShare.clean(file) }
-        XCTAssertTrue(file.lastPathComponent.hasPrefix("PLUSONE_Diagnostics_v10.6.3_"))
-        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertTrue(report.filename().hasPrefix("PLUSONE_Diagnostics_v10.6.4_"))
+        let document = try DiagnosticDocument(report: report)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: document.data) as? [String: Any])
         XCTAssertEqual(Set(payload.keys), ["schema", "version", "build", "system", "deviceFamily", "capture",
                                           "playback", "router", "completedGames", "wake", "events"])
         XCTAssertEqual((payload["router"] as? [String: Any])?["costKnown"] as? Bool, false)
-        DiagnosticShare.clean(file)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testDiagnosticHistoryRestoresBoundedEventsFromLocalStorage() throws {
+        let name = "plusone.test.diagnostics." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var timeline = DiagnosticTimeline()
+        for _ in 0..<300 { timeline.record(.wakeCandidate) }
+        timeline.save(to: defaults)
+        let restored = DiagnosticTimeline.restore(from: defaults)
+        XCTAssertEqual(restored.events.count, 256)
+        XCTAssertEqual(restored.counters.candidates, 300)
+        DiagnosticTimeline().save(to: defaults)
+        XCTAssertTrue(DiagnosticTimeline.restore(from: defaults).events.isEmpty)
+    }
+
+    func testSimilarThemeSearchesNewDirectionsAfterItsFirstCandidates() {
+        let candidate = MusicSelection.Candidate(title: "First", artist: "Artist B")
+        let selection = MusicSelection(kind: .similar, label: "West Coast", candidates: [candidate],
+                                       relatedArtists: ["Artist A", "Artist C", "Artist D", "artist c"])
+        var flow = ThemeRefill()
+        flow.pending = [candidate]
+        flow.seed(selection, sourceArtist: "Artist A")
+        XCTAssertEqual(flow.next()?.text, "Artist B First")
+        XCTAssertEqual(flow.next()?.text, "Artist C")
+        XCTAssertEqual(flow.next()?.text, "Artist D")
+        XCTAssertFalse(flow.hasWork)
     }
     func testQuizScoresOnceAndRotatesParticipants() {
         var engine = EntertainmentEngine()

@@ -62,6 +62,7 @@ protocol SpeechRecognizing: AnyObject {
     func prepare() async throws
     /// Opens the microphone and begins one recognition session.
     func start(sessionID: UUID) throws
+    func start(sessionID: UUID, requiresOnDevice: Bool) throws
     /// Asks for the final result and closes the microphone.
     func stop()
     /// Abandons the current session immediately, ignoring its result.
@@ -73,6 +74,7 @@ extension SpeechRecognizing {
                    failure: @escaping () -> Void) async throws { throw SpeechRecognitionError.onDeviceUnavailable }
     func stopWake() {}
     func setEngineCheckpoint(_ checkpoint: @escaping (String) -> Void) {}
+    func start(sessionID: UUID, requiresOnDevice: Bool) throws { try start(sessionID: sessionID) }
 }
 
 @MainActor
@@ -138,12 +140,16 @@ final class SpeechRecognitionService: SpeechRecognizing {
     }
 
     func start(sessionID: UUID) throws {
+        try start(sessionID: sessionID, requiresOnDevice: false)
+    }
+
+    func start(sessionID: UUID, requiresOnDevice: Bool) throws {
         guard self.sessionID == nil, wakeID == nil else { throw SpeechRecognitionError.audioEngine }
         guard let recognizer, recognizer.isAvailable else {
             throw SpeechRecognitionError.recognizerUnavailable
         }
         let onDevice = recognizer.supportsOnDeviceRecognition
-        if !onDevice && !allowsNetworkRecognition() {
+        if !onDevice && (requiresOnDevice || !allowsNetworkRecognition()) {
             throw SpeechRecognitionError.onDeviceUnavailable
         }
 
