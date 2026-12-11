@@ -1,5 +1,9 @@
 # Передача +ONE
 
+## v10.6.4
+
+Ветка `feature/v10.6.4-voice-game-host`, код сборки 19 `bcc0b2b`, точка восстановления `v10.6.3-recovery-point` на `8a90ce0`. Команды `node --test Tests/*.mjs`, `node bench/snapshot-check.mjs`, `bash scripts/test-ipad.sh` и `scripts/package-ipad.ps1`. На физическом iPad приоритеты: системная громкость, один JSON, связанное уточнение, викторина и тематический поток. Локальные данные остаются в контейнере iPad. Диск напрямую не подключается. Дмитрий утверждён, включение совместимого iOS runtime сопровождается отдельной проверкой условий. Финальный дизайн на v10.9. [Отчёт](docs/V10_6_4_REPORT.md) · [Чек-лист](docs/V10_6_4_IPAD_RETEST.md)
+
 ## v10.6.3
 
 Ветка `feature/v10.6.3-intelligent-party-host`. Рабочая опора сборки 18 — `8a90ce0`. Метка сборки 17 — `v10.6.2-recovery-point` на `ee942ec`. Используй `node --test Tests/*.mjs`, `node bench/snapshot-check.mjs` и существующий `ipad-ci.yml`. Под macOS `bash scripts/test-ipad.sh`. Под Windows `scripts/package-ipad.ps1`.

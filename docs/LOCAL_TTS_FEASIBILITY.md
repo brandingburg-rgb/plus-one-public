@@ -1,5 +1,13 @@
 # Локальные мужские голоса +ONE
 
+## v10.6.4, проверка комплекта для iOS
+
+Владелец утвердил голос Дмитрий из пяти образцов v10.6.3. Официальный `sherpa-onnx-v1.13.6-ios-static.xcframework.zip`, 16 965 970 байт, SHA-256 `0B8C880357E653AF18C5F9C6E8B3C045E85B98403C00FF25692A1261D31AA332`, скачан локально и сверен с GitHub. В `Info.plist` указаны arm64 устройства и arm64/x86_64 симулятора. Внутри iOS device framework лежит статический архив `SherpaOnnxC` размером 21 149 944 байта. В его байтах найдены `SherpaOnnxCreateOfflineTts`, `espeak_Initialize`, `espeak_TextToPhonemes` и `espeak-ng-data`. Отдельных `LICENSE` или `NOTICE` в ZIP не обнаружено. [Официальный ZIP](https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v1.13.6-ios-static.xcframework.zip) · [Инструкция iOS](https://k2-fsa.github.io/sherpa/onnx/ios/build-sherpa-onnx-swift.html)
+
+Воспроизведение проверки: получить метаданные asset через `gh api repos/k2-fsa/sherpa-onnx/releases/tags/xcframework`, сверить digest через `Get-FileHash -Algorithm SHA256`, прочитать корневой Info.plist и проверить определённые символы в arm64-библиотеке. Разбор Mach-O таблиц символов подтвердил определения `_espeak_Initialize` в `espeak_api.c.o`, `_espeak_TextToPhonemes` в `speech.c.o` и `_SherpaOnnxCreateOfflineTts` в `c-api.cc.o`. Модель требует фонемизации, в проверенной сборке реализованной компонентом eSpeak NG. Условия одной библиотеки или датасета не покрывают весь комплект. Upstream подтверждает зависимость от GPL eSpeak и работу над её устранением для других вариантов. [eSpeak NG COPYING](https://github.com/espeak-ng/espeak-ng/blob/master/COPYING) · [Обсуждение комплекта Apple](https://github.com/k2-fsa/sherpa-onnx/issues/4053)
+
+**BLOCKED для распространяемого IPA.** Требуется комплект условий и соответствующих исходников для конкретной сборки либо другой проверяемый способ фонемизации с теми же токенами утверждённой модели. Проверка Windows не заменяет синтез и отмену на iPad. Импортер модели и проигрыватель PCM пока не поставляются. Для работы приложения остаётся действующий Apple TTS.
+
 ## v10.6.3, воспроизводимый эксперимент Dmitri
 
 - Среда Windows, официальный sherpa-onnx v1.13.6 win-x64 shared MD, два потока CPU. Архив runtime 20 110 636 байт, SHA-256 `27EFAED17A64A40FD3059AC24195DCF4EC0521C999906D288CC5107CBBF4CEDC`. Архив модели 67 188 551 байт, SHA-256 `C86D0803737DE13D441923FF3B3F309482FAB8D7AF3EC85949942809EB9A3660`. Оба хеша сверены с GitHub. [Архив runtime](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.6) · [Архив модели](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2)
