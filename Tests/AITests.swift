@@ -10,9 +10,9 @@ final class LiveProviderTests: XCTestCase {
         func remove() throws { value = nil }
     }
 
-    private func answer(_ content: String, status: Int = 200, at url: URL) throws -> (Data, URLResponse) {
+    private func answer(_ content: String, status: Int = 200, finishReason: String = "stop", at url: URL) throws -> (Data, URLResponse) {
         let payload = try JSONSerialization.data(withJSONObject: [
-            "choices": [["message": ["content": content]]]
+            "choices": [["message": ["content": content], "finish_reason": finishReason]]
         ])
         return (payload, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status,
                                                      httpVersion: nil, headerFields: nil)))
@@ -52,16 +52,19 @@ final class LiveProviderTests: XCTestCase {
     }
 
     func testRouterAIRejectsAuthorizationRateLimitMalformedAndUnknownAction() async throws {
-        let cases: [(Int, String, AIProviderError)] = [
-            (401, "unused", .authorization),
-            (429, "unused", .rateLimited(retryAfter: nil)),
-            (200, "{oops", .invalidResponse),
-            (200, #"{"kind":"runCode"}"#, .unsupportedAction),
-            (302, "unused", .transport("http"))
+        let cases: [(Int, String, String, AIProviderError)] = [
+            (401, "unused", "stop", .authorization),
+            (429, "unused", "stop", .rateLimited(retryAfter: nil)),
+            (200, "{oops", "stop", .malformedJSON),
+            (200, "   ", "stop", .emptyResponse),
+            (200, "{oops", "length", .truncatedResponse),
+            (200, #"{"kind":"answer"}"#, "stop", .invalidResponse),
+            (200, #"{"kind":"runCode"}"#, "stop", .unsupportedAction),
+            (302, "unused", "stop", .transport("http"))
         ]
-        for (status, content, expected) in cases {
+        for (status, content, finishReason, expected) in cases {
             let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { request in
-                try self.answer(content, status: status, at: XCTUnwrap(request.url))
+                try self.answer(content, status: status, finishReason: finishReason, at: XCTUnwrap(request.url))
             })
             do {
                 _ = try await provider.respond(to: .host("расскажи шутку"))
