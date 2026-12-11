@@ -1456,6 +1456,35 @@ final class OneMusicLoginTest:
     private var duckingSerial = 0
     private(set) var duckingLease: Int?
     private var duckingPercent: Int?
+    func reserveDuckingLease(percent: Int) -> Int {
+        duckingSerial += 1
+        duckingLease = duckingSerial
+        duckingPercent = percent
+        return duckingSerial
+    }
+
+    func releaseDuckingLease(_ lease: Int) {
+        if duckingLease == lease {
+            duckingLease = nil
+            duckingPercent = nil
+        }
+    }
+
+    private var duckingSeed: String {
+        if let duckingLease, let duckingPercent { return "[\(duckingLease),\(duckingPercent)]" }
+        return "null"
+    }
+
+    func ducking(_ command: String, lease: Int) async -> MediaDuckingReport? {
+        guard isWidget else { return nil }
+        let token = generation
+        let argument = command == "begin" ? duckingSeed : String(lease)
+        let script = "JSON.stringify(window.__plusOneMediaProbe?.run('duck-\(command)', \(argument)) ?? null)"
+        let result = try? await web.evaluateJavaScript(script)
+        guard token == generation, let raw = result as? String else { return nil }
+        return try? JSONDecoder().decode(MediaDuckingReport.self, from: Data(raw.utf8))
+    }
+
     var preparePlaybackAudio: (() -> Void)?
 
     func voiceMediaCheckpoint(resumeFrom checkpoint: VoiceMediaCheckpoint? = nil) async -> VoiceMediaCheckpoint? {

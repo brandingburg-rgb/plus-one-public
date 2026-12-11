@@ -6,6 +6,15 @@ import { runInNewContext } from 'node:vm';
 const swift = readFileSync(new URL('../App/ContentView.swift', import.meta.url), 'utf8');
 const bridge = swift.match(/private static let mediaProbe = #"""\r?\n([\s\S]*?)"""#/)[1];
 
+test('Swift still owns a temporary WebKit ducking lease after removing app gain', () => {
+    const webPlayer = swift.slice(swift.indexOf('final class OneMusicLoginTest:'), swift.indexOf('struct KaraokeDocument'));
+    assert.match(webPlayer, /func reserveDuckingLease\(percent: Int\) -> Int/);
+    assert.match(webPlayer, /func releaseDuckingLease\(_ lease: Int\)/);
+    assert.match(webPlayer, /private var duckingSeed: String/);
+    assert.match(webPlayer, /func ducking\(_ command: String, lease: Int\) async/);
+    assert.doesNotMatch(webPlayer, /func setMusicGain\(/);
+});
+
 function player(pathname = '/iframe/album/123', playButtons = [], rowButtons = []) {
     let clock = 10000;
     let nextTimer = 0;
