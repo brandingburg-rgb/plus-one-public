@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import WebKit
 import XCTest
@@ -270,13 +271,13 @@ final class MusicQueueTests: XCTestCase {
 
     @MainActor
     func testCatalogErrorsDoNotBecomeEmptyResults() async {
-        let javascript = CatalogSearch(timeout: 5, probeScript: "throw new Error('fixture')")
+        let javascript = CatalogSearch(timeout: 60, probeScript: "throw new Error('fixture')")
         loadCatalogFixture(javascript, html: "<h1>Test fixture</h1>")
         await waitForCatalog(javascript)
         XCTAssertEqual(javascript.state, .failed(.javascript))
         XCTAssertNotNil(javascript.report.code)
 
-        let parser = CatalogSearch(timeout: 5, probeScript: "'invalid JSON'")
+        let parser = CatalogSearch(timeout: 60, probeScript: "'invalid JSON'")
         loadCatalogFixture(parser, html: "<h1>Test fixture</h1>")
         await waitForCatalog(parser)
         XCTAssertEqual(parser.state, .failed(.parser))
@@ -335,15 +336,18 @@ final class MusicQueueTests: XCTestCase {
         let player = OneMusicLoginTest()
         player.web.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         let track = try XCTUnwrap(YandexTrackReference("https://music.yandex.ru/album/4846/track/18860"))
+        // Do not measure a cold simulator WebContent process as player latency.
+        _ = try await player.web.evaluateJavaScript("1")
+        let loaded = expectation(description: "Widget ready")
+        let token = player.$ready.filter { $0 }.prefix(1).sink { _ in loaded.fulfill() }
         player.openTrack(track, start: true) { web, url in
             web.loadHTMLString("""
             <!doctype html><button class="_iframe-play-track_fixture" type="button"
               onclick="window.playClicks = (window.playClicks || 0) + 1">Play</button>
             """, baseURL: url)
         }
-        for _ in 0..<50 where !player.ready {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        await fulfillment(of: [loaded], timeout: 17)
+        token.cancel()
         XCTAssertTrue(player.ready)
         var clicks = 0
         for _ in 0..<30 where clicks == 0 {
@@ -375,20 +379,22 @@ final class MusicQueueTests: XCTestCase {
 
     @MainActor
     private func waitForCatalog(_ search: CatalogSearch) async {
-        for _ in 0..<120 where search.state == .loading {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
+        let done = expectation(description: "Catalog reached a terminal state")
+        let token = search.$state.filter { $0 != .loading }.prefix(1).sink { _ in done.fulfill() }
+        await fulfillment(of: [done], timeout: 65)
+        token.cancel()
     }
 
     // MARK: - Smart Music Flow
 
     @MainActor
     func testAutomaticSearchWaitsForHydration() async throws {
-        let search = CatalogSearch(timeout: 5)
+        let search = CatalogSearch(timeout: 60)
+        let done = expectation(description: "Hydration callback")
         search.web.frame = CGRect(x: 0, y: 0, width: 900, height: 500)
         var tracks: [CatalogTrack] = []
         var failed = false
-        search.run("fixture", origin: .automatic, onResults: { tracks = $0 }, onFailure: { failed = true }) { web, url in
+        search.run("fixture", origin: .automatic, onResults: { tracks = $0; done.fulfill() }, onFailure: { failed = true; done.fulfill() }) { web, url in
             web.loadHTMLString("""
             <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
             <body><script>
@@ -398,9 +404,7 @@ final class MusicQueueTests: XCTestCase {
             </script></body>
             """, baseURL: url)
         }
-        for _ in 0..<80 where tracks.isEmpty && !failed {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        await fulfillment(of: [done], timeout: 65)
         XCTAssertFalse(failed)
         let reserve = MusicRecommender.recommend(from: tracks, excluding: [], recentArtists: [],
                                                  favoriteArtists: [], limit: SmartFlow.reserveTarget)

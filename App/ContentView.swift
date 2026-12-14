@@ -2634,7 +2634,7 @@ final class OneMusicLoginTest:
         #if DEBUG && targetEnvironment(simulator)
         if Self.usesMockPlayback {
             ready = true
-            publishMockSample(position: 4, playing: true)
+            if !ProcessInfo.processInfo.arguments.contains("--empty-player") { publishMockSample(position: 4, playing: true) }
             return
         }
         #endif
@@ -6587,7 +6587,7 @@ struct ContentView: View, MusicCommandHandling {
             perform(.resume)
             return
         }
-        startFlow()
+        perform(.startFlow)
     }
 
     private var flowStatusMessage: String? {
@@ -6907,7 +6907,9 @@ struct ContentView: View, MusicCommandHandling {
                 }
             }
 
-            .frame(width: 170, height: 170)
+            .frame(maxWidth: 170, maxHeight: 170)
+            .clipped()
+            .accessibilityHidden(true)
     }
 
     // MARK: - Favorite button
@@ -6975,13 +6977,23 @@ struct ContentView: View, MusicCommandHandling {
 
     /// The Plusik area. It shows the host name, the honest voice state, the
     /// microphone button, the interim recognized phrase and the short answer.
+    private var displayedReply: String {
+        #if DEBUG && targetEnvironment(simulator)
+        if OneMusicLoginTest.usesMockPlayback && ProcessInfo.processInfo.arguments.contains("--short-player") {
+            return String(repeating: "Длинный ответ ведущего. ", count: 15)
+        }
+        #endif
+        return voice.answer
+    }
+
     private var plusikArea: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 6) {
             Text("Плюсик")
                 .font(.headline)
                 .foregroundStyle(amber)
 
             Text(voice.state.isBusy || !wakeWord.enabled ? voice.state.label : voice.partyCapture.label)
+                .lineLimit(2)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("voice.state")
@@ -6991,7 +7003,7 @@ struct ContentView: View, MusicCommandHandling {
                 Button(action: toggleVoice) {
                     Image(systemName: voice.state.isBusy ? "mic.slash.fill" : "mic.fill")
                         .font(.title2)
-                        .foregroundStyle(voice.state.isBusy ? wine : amber)
+                        .foregroundStyle(wine)
                         .frame(width: 58, height: 58)
                         .background(amber, in: Circle())
                 }
@@ -7010,8 +7022,8 @@ struct ContentView: View, MusicCommandHandling {
                     .accessibilityIdentifier("voice.transcript")
             }
 
-            if !voice.answer.isEmpty {
-                Text(voice.answer)
+            if !displayedReply.isEmpty {
+                Text(displayedReply)
                     .font(.callout)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
@@ -7021,15 +7033,15 @@ struct ContentView: View, MusicCommandHandling {
 
             Spacer(minLength: 0)
         }
-        .padding(16)
+        .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var musicPlayerContent: some View {
-        VStack(spacing: 14) {
-            Spacer(minLength: 10)
-            localVisual
+        VStack(spacing: 6) {
+            Spacer(minLength: 0)
+            localVisual.layoutPriority(-1)
             HStack(spacing: 12) {
                 Text(
                     test.snapshot?.track ??
@@ -7063,9 +7075,10 @@ struct ContentView: View, MusicCommandHandling {
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 10)
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 
     private var musicScreen: some View {
@@ -7089,7 +7102,8 @@ struct ContentView: View, MusicCommandHandling {
                     HStack(spacing: 0) {
                         VStack(spacing: 8) {
                             musicPlayerContent
-                            playerControls
+                            playerControls.fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+                            compactVolume.layoutPriority(1)
                         }
                         .frame(maxWidth: .infinity)
                         Divider().background(Color.white.opacity(0.08))
@@ -7105,6 +7119,7 @@ struct ContentView: View, MusicCommandHandling {
                             }
                             .buttonStyle(.bordered)
                             .accessibilityIdentifier("music.upNext")
+                            .layoutPriority(1)
                             .padding(.horizontal, 10)
                         }
                             .frame(width: wide ? proxy.size.width * 0.28 : proxy.size.width * 0.42)
@@ -8217,7 +8232,6 @@ struct ContentView: View, MusicCommandHandling {
                 if screen == .karaoke || test.showOriginal || showSearchPreview || search.state != .idle {
                     playerControls
                 }
-                compactVolume
                 tabBar
                 if showDiagnostics { diagnosticPanel }
             }
@@ -8245,8 +8259,16 @@ struct ContentView: View, MusicCommandHandling {
         }
     }
 
+    private var playerHeightLimit: CGFloat {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--short-player") { return 640 }
+        #endif
+        return .infinity
+    }
+
     private var playbackObservers: some View {
         playerLayout
+        .frame(maxHeight: playerHeightLimit)
         .onChange(of: test.isPlaying) { _, playing in
             if playing { recoveryNotice = nil }
         }
