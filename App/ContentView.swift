@@ -759,7 +759,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6.4 · поиск",
+            "+ONE v10.6.5 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -1161,6 +1161,37 @@ private struct WidgetStartReply: Decodable {
 
 // MARK: - Music metadata
 
+/// A navigation owns one start. A moving clock is not evidence of physical sound.
+struct PlayerAttempt: Equatable {
+    enum Result: String, Codable { case moving, denied, handlerError, navigationError, timeout, cancelled }
+    enum Kind: String, Codable { case manual, automatic, previous, resume }
+    let id: Int
+    let track: YandexTrackReference
+    let kind: Kind
+    let deadline: Double
+    private(set) var result: Result?
+    private(set) var completed = false
+
+    mutating func resolve(_ outcome: Result, id: Int, now: Double) -> Bool {
+        guard self.id == id, result == nil else { return false }
+        result = now >= deadline && outcome != .cancelled ? .timeout : outcome
+        return true
+    }
+
+    mutating func consumeEnd(id: Int) -> Bool {
+        guard self.id == id, result == .moving, !completed else { return false }
+        completed = true
+        return true
+    }
+
+    func voiceOutcome(_ sample: MusicSnapshot?, systemVolume: Float, playing: Bool) -> VoiceCommandOutcome {
+        guard let result else { return .pending }
+        guard result == .moving, !completed else { return .failed }
+        guard let sample, playing else { return .pending }
+        return sample.mediaMuted == true || sample.mediaVolume == 0 || systemVolume == 0 ? .failed : .confirmed
+    }
+}
+
 struct MusicSnapshot: Decodable {
 
     struct Position: Decodable {
@@ -1191,6 +1222,9 @@ struct MusicSnapshot: Decodable {
     var actionHook: Bool? = nil
     var playHook: Bool? = nil
     var mediaPlayOutcome: String? = nil
+    var mediaMuted: Bool? = nil
+    var mediaVolume: Double? = nil
+    var dispatchFailure: String? = nil
     var mediaSeconds: Double? = nil
     var mediaPaused: Bool? = nil
     var mediaIdentity: Int? = nil
@@ -1482,7 +1516,9 @@ final class OneMusicLoginTest:
         let script = "JSON.stringify(window.__plusOneMediaProbe?.run('duck-\(command)', \(argument)) ?? null)"
         let result = try? await web.evaluateJavaScript(script)
         guard token == generation, let raw = result as? String else { return nil }
-        return try? JSONDecoder().decode(MediaDuckingReport.self, from: Data(raw.utf8))
+        let response = try? JSONDecoder().decode(MediaDuckingReport.self, from: Data(raw.utf8))
+        trace(.duck, report: response)
+        return response
     }
 
     var preparePlaybackAudio: (() -> Void)?
@@ -1518,7 +1554,90 @@ final class OneMusicLoginTest:
     @Published var webState: WKMediaPlaybackState = .none
     @Published private(set) var completedSongs = 0
     @Published private(set) var startAttempts: [String] = []
-    @Published private(set) var failedWidgetStart: YandexTrackReference?
+    @Published private(set) var attempt: PlayerAttempt?
+    private var sequence = 0
+    private var transportPaused = false
+    private var expectedNavigation: WKNavigation?
+    private(set) var sessionTrace: [PlayerTrace] = []
+    private(set) var sessionStarts = 0
+    private(set) var sessionFailures = 0
+    private var priorPoint: (Double, Double?)?
+    private var observationPoint: (Double, Double?)?
+    private var dispatchPath: PlayerTrace.Path?
+    var routeType: () -> DiagnosticTimeline.Route = { .other }
+
+    func trace(_ event: PlayerTrace.Event, report: MediaDuckingReport? = nil) {
+        let sample = snapshot
+        let duck = report ?? sample?.ducking
+        let base = duck?.base
+        let fade = duck.flatMap { PlayerTrace.Fade(rawValue: $0.status) }
+        let returning = fade == .up || fade == .restored
+        let row = PlayerTrace(event: event, attempt: attempt?.id ?? 0, generation: generation, revision: revision,
+            kind: attempt?.kind, result: attempt?.result, path: dispatchPath,
+            at: ProcessInfo.processInfo.systemUptime, previousAt: priorPoint?.0,
+            previousPosition: priorPoint?.1, position: sample?.observedPosition,
+            media: sample?.mediaIdentity, ready: sample?.mediaReadyState,
+            paused: sample?.mediaPaused, seeking: sample?.mediaSeeking, ended: sample?.mediaEnded,
+            muted: sample?.mediaMuted, volume: sample?.mediaVolume, base: base,
+            target: base.map { returning ? $0 : $0 * (duck?.factor ?? 0.1) },
+            readback: duck?.readback, lease: duck?.lease, fade: fade,
+            route: routeType(), systemVolume: AVAudioSession.sharedInstance().outputVolume,
+            webState: Int(webState.rawValue))
+        if sessionTrace.count == 64 { sessionTrace.removeFirst() }
+        sessionTrace.append(row)
+    }
+
+    private func traceChange(previous: MusicSnapshot?) {
+        priorPoint = observationPoint
+        observationPoint = (ProcessInfo.processInfo.systemUptime, snapshot?.observedPosition)
+        if previous?.mediaIdentity != snapshot?.mediaIdentity { trace(.source) }
+        else if previous?.mediaMuted != snapshot?.mediaMuted || (previous?.mediaVolume == 0) != (snapshot?.mediaVolume == 0) {
+            trace(.level)
+        }
+    }
+
+    func routeChanged() {
+        observationRevision = nil
+        observedPlayback = .uncertain
+        trace(.route)
+    }
+    var failedWidgetStart: YandexTrackReference? {
+        guard let attempt, let result = attempt.result, result != .moving, result != .cancelled else { return nil }
+        return attempt.track
+    }
+
+    private func finishStart(_ result: PlayerAttempt.Result) {
+        guard var value = attempt, value.resolve(result, id: sequence, now: ProcessInfo.processInfo.systemUptime) else { return }
+        autoStartTrack = nil
+        autoStartNavigation = nil
+        attempt = value
+        if value.result == .moving { sessionStarts += 1 }
+        else if value.result != .cancelled { sessionFailures += 1 }
+        trace(.outcome)
+        if value.result != .moving {
+            revision += 1
+            busy = false
+            reading = false
+            startDispatched = false
+            if value.result == .timeout {
+                web.stopLoading()
+                web.pauseAllMediaPlayback(completionHandler: nil)
+            }
+        }
+    }
+
+    private func beginAttempt(_ track: YandexTrackReference, kind: PlayerAttempt.Kind, deadline: Double) {
+        finishStart(.cancelled)
+        sequence += 1
+        dispatchPath = nil
+        transportPaused = false
+        attempt = PlayerAttempt(id: sequence, track: track, kind: kind, deadline: deadline)
+        let id = sequence
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - ProcessInfo.processInfo.systemUptime)) { [weak self] in
+            guard let self, self.sequence == id else { return }
+            self.finishStart(.timeout)
+        }
+    }
     @Published private(set) var requestedTrack: YandexTrackReference?
     @Published private(set) var endReport = "ended=not-seen"
     private var endGate = MusicEndGate()
@@ -1717,7 +1836,7 @@ final class OneMusicLoginTest:
       let activeMediaSerial = 0;
       let endStatus = 'not-seen';
       let endedEvents = 0;
-      let startRoute = null;
+      let startRoute = null, startID = 0, dispatchFailure = null;
       let playHook = false;
       let mediaPlayOutcome = 'not-called';
       let playCall = 0;
@@ -1841,6 +1960,7 @@ final class OneMusicLoginTest:
           duckLease = lease;
           duckingFactor = argument[1] / 100;
           duckEnabled = true;
+          if (duckEntry && duckEntry.media !== activeMedia) restoreDuckEntry();
           // A new interaction can begin before a previous fade-up completes.
           // Keep the source baseline rather than multiplying the faded value.
           if (duckEntry) {
@@ -1948,6 +2068,7 @@ final class OneMusicLoginTest:
               if (event.isTrusted) mediaStarted.delete(this);
             });
           }
+          const owner = startID;
           const id = ++playCall;
           mediaPlayOutcome = 'called';
           const result = play.apply(this, args);
@@ -1955,7 +2076,7 @@ final class OneMusicLoginTest:
             result.then(() => {
               if (id === playCall) mediaPlayOutcome = 'resolved';
             }, error => {
-              if (id === playCall) {
+              if (id === playCall && owner === startID) {
                 const kind = error?.name;
                 mediaPlayOutcome = ['NotAllowedError', 'NotSupportedError', 'AbortError'].includes(kind)
                   ? kind : 'rejected';
@@ -2142,6 +2263,9 @@ final class OneMusicLoginTest:
           trackPlayCandidates: playButtons('button[class*="_iframe-play-track_"]').length,
           playHook,
           mediaPlayOutcome,
+          dispatchFailure,
+          mediaMuted: typeof currentMedia?.muted === "boolean" ? currentMedia.muted : null,
+          mediaVolume: Number.isFinite(currentMedia?.volume) ? currentMedia.volume : null,
           mediaSeconds: Number.isFinite(currentMedia?.currentTime) ? currentMedia.currentTime : null,
           mediaPaused: currentMedia?.paused ?? null,
           mediaIdentity: currentMedia ? activeMediaIDs.get(currentMedia) : null,
@@ -2210,23 +2334,35 @@ final class OneMusicLoginTest:
           if (!/^\/iframe\/album\/[1-9]\d*\/track\/[1-9]\d*\/?$/.test(location.pathname)) {
             return { startStatus: 'wrong-widget', ...snapshot() };
           }
+          const id = Number.isSafeInteger(seek?.id) ? seek.id : 0;
+          if (id < startID) return { startStatus: 'stale', ...snapshot() };
+          if (id > startID) {
+            startID = id;
+            startRoute = dispatchFailure = null;
+            mediaPlayOutcome = "not-called";
+          }
+          if (dispatchFailure) return { startStatus: dispatchFailure, ...snapshot() };
           if (startRoute) {
             return { route: startRoute, startStatus: 'already-dispatched', ...snapshot() };
           }
           const buttons = playButtons('button[class*="_iframe-play-track_"]');
           const header = albumButtons();
           if (buttons.length > 1) return { startStatus: 'ambiguous-row', ...snapshot() };
-          const allowFallback = seek === true;
+          const allowFallback = seek === true || seek?.fallback === true;
           const control = buttons[0] || (allowFallback && header.length === 1 ? header[0] : null);
-          if (control) {
-            startRoute = buttons.length === 1 ? 'track-button' : 'single-widget-header';
-            control.click();
-            return { route: startRoute, startStatus: 'dispatched', ...snapshot() };
+          if (!control && (!allowFallback || !handlers.has('play')))
+            return { startStatus: 'waiting-control', ...snapshot() };
+          function refused(error) {
+            if (id !== startID) return;
+            startRoute = null;
+            dispatchFailure = error?.name === 'NotAllowedError' ? 'access-denied' : 'handler-error';
           }
-          if (!allowFallback || !handlers.has('play')) return { startStatus: 'waiting-control', ...snapshot() };
-          const reply = run('play');
-          startRoute = 'media-session';
-          return { ...reply, route: startRoute, startStatus: reply.route ? 'dispatched' : 'handler-error' };
+          try {
+            const result = control ? control.click() : handlers.get('play')({ action: 'play' });
+            startRoute = control ? (buttons.length ? 'track-button' : 'single-widget-header') : 'media-session';
+            if (result?.then) Promise.resolve(result).catch(refused);
+          } catch (error) { refused(error); }
+          return { route: startRoute, startStatus: dispatchFailure || 'dispatched', ...snapshot() };
         }
 
         const coldStart = action === 'start';
@@ -2509,7 +2645,14 @@ final class OneMusicLoginTest:
         showOriginal.toggle()
     }
 
+    private func leaveAttempt() {
+        finishStart(.cancelled)
+        attempt = nil
+        transportPaused = false
+    }
+
     func openMusic() {
+        leaveAttempt()
 
         autoStartTrack = nil
         load(
@@ -2519,6 +2662,7 @@ final class OneMusicLoginTest:
     }
 
     func openAlbum() {
+        leaveAttempt()
 
         autoStartTrack = nil
         load(
@@ -2529,24 +2673,20 @@ final class OneMusicLoginTest:
 
     func openTrack(
         _ track: YandexTrackReference,
-        start: Bool = false,
+        start: Bool = false, kind: PlayerAttempt.Kind = .manual, deadline: Double? = nil,
         loadPage: ((WKWebView, URL) -> WKNavigation?)? = nil
     ) {
         requestedTrack = track
-        failedWidgetStart = nil
+        if start { beginAttempt(track, kind: kind, deadline: deadline ?? ProcessInfo.processInfo.systemUptime + 17) }
+        else { leaveAttempt() }
         startAttempts = [start ? "navigation=requested" : "navigation=manual"]
         startDispatched = false
         autoStartTrack = start ? track : nil
         autoStartNavigation = load(track.widgetLink, original: false, loadPage: loadPage)
-        if let navigation = autoStartNavigation, start {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-                guard let self, self.autoStartNavigation === navigation, !self.ready else { return }
-                self.autoStartTrack = nil
-                self.autoStartNavigation = nil
-                self.startAttempts.append("navigation-timeout")
-                self.failedWidgetStart = track
-                self.web.stopLoading()
-            }
+        expectedNavigation = autoStartNavigation
+        if start {
+            trace(.requested)
+            if autoStartNavigation == nil { finishStart(.navigationError) }
         }
     }
 
@@ -2572,7 +2712,7 @@ final class OneMusicLoginTest:
     }
 
     var confirmedWidgetTrack: YandexTrackReference? {
-        guard isPlaying, snapshot?.songKey != nil else { return nil }
+        guard isPlaying, snapshot?.songKey != nil, attempt?.result == .moving, attempt?.track == currentWidgetTrack else { return nil }
         return currentWidgetTrack
     }
 
@@ -2623,25 +2763,27 @@ final class OneMusicLoginTest:
         showOriginal = original
         report = "Загрузка официальной страницы…"
 
-        if let loadPage { return loadPage(web, url) }
-        return web.load(URLRequest(url: url))
+        if let loadPage { expectedNavigation = loadPage(web, url) }
+        else { expectedNavigation = web.load(URLRequest(url: url)) }
+        return expectedNavigation
     }
 
     func back() {
 
         guard web.canGoBack else { return }
+        leaveAttempt()
 
         autoStartTrack = nil
         resetPage()
         showOriginal = true
-        web.goBack()
+        expectedNavigation = web.goBack()
     }
 
     func reload() {
-
+        leaveAttempt()
         autoStartTrack = nil
         resetPage()
-        web.reload()
+        expectedNavigation = web.reload()
     }
 
     // MARK: - Snapshot polling
@@ -2737,7 +2879,8 @@ final class OneMusicLoginTest:
                 }
 
                 let previous = self.observationRevision == rev ? self.snapshot : nil
-                self.observedPlayback = PlaybackObservation.reconcile(sample, previous: previous, native: state)
+                let age = self.lastObservationAt.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+                self.observedPlayback = PlaybackObservation.reconcile(sample, previous: previous, native: state, age: age)
                 self.lastObservationAt = ProcessInfo.processInfo.systemUptime
                 self.observationRevision = rev
                 self.snapshot = sample
@@ -2745,6 +2888,14 @@ final class OneMusicLoginTest:
                 self.snapshotReadError = "none"
                 self.webState = state
 
+                self.traceChange(previous: previous)
+                if let pending = self.attempt, pending.result == nil, self.currentWidgetTrack == pending.track {
+                    if sample.dispatchFailure != nil || sample.mediaPlayOutcome == "NotAllowedError" {
+                        self.finishStart(sample.dispatchFailure == "access-denied" || sample.mediaPlayOutcome == "NotAllowedError" ? .denied : .handlerError)
+                    } else if self.isPlaying && !wasSeeking && state != .paused && state != .suspended {
+                        self.finishStart(.moving)
+                    }
+                }
                 if self.isPlaying {
                     self.hasPlayed = true
                     if let song = sample.songKey { self.playedSong = song }
@@ -2764,7 +2915,12 @@ final class OneMusicLoginTest:
                     let widget = self.currentWidgetTrack.map { "\($0.albumID):\($0.trackID)" } ?? "album"
                     self.endReport = "ended=\(endedCount) widget=\(widget) bridge=\(sample.endStatus ?? "—") gate=\(end.rawValue)"
                 }
-                if end == .accepted {
+                if end == .accepted && !self.transportPaused {
+                    if var ticket = self.attempt {
+                        guard ticket.track == self.currentWidgetTrack, ticket.consumeEnd(id: self.sequence) else { return }
+                        self.attempt = ticket
+                    }
+                    self.trace(.ended)
                     self.completedSongs += 1
                 }
             }
@@ -2914,11 +3070,15 @@ final class OneMusicLoginTest:
 
     func togglePlayback(playing desired: Bool? = nil) {
         if desired == false || (desired == nil && isPlaying) {
-            let startingTrack = autoStartTrack != nil
+            trace(.pause)
+            transportPaused = true
+            let startingTrack = attempt != nil && attempt?.result == nil
+            finishStart(.cancelled)
             autoStartTrack = nil
             autoStartNavigation = nil
             if startingTrack { startAttempts.append("cancelled-by-pause") }
-            if startingTrack && busy {
+            if startingTrack {
+                if !ready { web.stopLoading() }
                 // Invalidate an in-flight Play callback before requesting pause.
                 beginCommand()
                 let token = generation
@@ -2946,7 +3106,14 @@ final class OneMusicLoginTest:
 
         clearSeek()
         let shouldPlay = desired ?? !isPlaying
-        if shouldPlay { preparePlaybackAudio?() }
+        if shouldPlay {
+            transportPaused = false
+            preparePlaybackAudio?()
+            if let track = currentWidgetTrack, attempt?.result != .moving {
+                beginAttempt(track, kind: .resume, deadline: ProcessInfo.processInfo.systemUptime + 17)
+                trace(.requested)
+            }
+        }
         let alreadyPlaying = isPlaying
         let alreadyPaused = playbackObservation == .paused
         beginCommand()
@@ -3085,7 +3252,13 @@ final class OneMusicLoginTest:
                 } else if let raw = value as? String,
                           let reply = try? JSONDecoder().decode(WidgetStartReply.self, from: Data(raw.utf8)) {
                     self.startAttempts.append("\(reply.startStatus) route=\(reply.route ?? "—") row=\(reply.trackPlayCandidates ?? 0) header=\(reply.albumPlayCandidates ?? 0)")
-                    self.startDispatched = reply.route != nil
+                    self.startDispatched = reply.route != nil && ["dispatched", "already-dispatched"].contains(reply.startStatus)
+                    self.dispatchPath = reply.route.flatMap(PlayerTrace.Path.init(rawValue:))
+                    self.trace(.dispatch)
+                    if ["handler-error", "access-denied"].contains(reply.startStatus) {
+                        self.finishStart(reply.startStatus == "access-denied" ? .denied : .handlerError)
+                        return
+                    }
                 } else {
                     self.startAttempts.append("bridge-unavailable")
                 }
@@ -3240,7 +3413,7 @@ final class OneMusicLoginTest:
         _ webView: WKWebView,
         didCommit navigation: WKNavigation!
     ) {
-
+        guard expectedNavigation == nil || expectedNavigation === navigation else { return }
         resetPage()
 
         host = webView.url?.host ?? "—"
@@ -3255,7 +3428,9 @@ final class OneMusicLoginTest:
         _ webView: WKWebView,
         didFinish navigation: WKNavigation!
     ) {
-
+        guard expectedNavigation == nil || expectedNavigation === navigation else { return }
+        if autoStartTrack != nil && autoStartNavigation !== navigation { return }
+        if attempt == nil { expectedNavigation = nil }
         host = webView.url?.host ?? "—"
         canGoBack = webView.canGoBack
         ready = true
@@ -3276,7 +3451,7 @@ final class OneMusicLoginTest:
                 autoStartTrack = nil
                 autoStartNavigation = nil
                 startAttempts.append("unexpected-widget")
-                failedWidgetStart = requested
+                finishStart(.navigationError)
             }
         }
     }
@@ -3285,17 +3460,16 @@ final class OneMusicLoginTest:
 
         guard autoStartTrack == track, ready, currentWidgetTrack == track else { return }
 
-        if confirmedWidgetTrack == track || attempt >= 7 {
-            startAttempts.append(confirmedWidgetTrack == track ? "playing-confirmed" : "playing-unconfirmed")
-            autoStartTrack = nil
-            autoStartNavigation = nil
-            if confirmedWidgetTrack != track { failedWidgetStart = track }
+        guard let ticket = self.attempt, ticket.track == track, ticket.result == nil else { return }
+        if ProcessInfo.processInfo.systemUptime >= ticket.deadline {
+            finishStart(.timeout)
             return
         }
-
-        if !busy && !startDispatched {
+        // Seven opportunities to discover a control, never a second toggle.
+        if attempt >= 7 { refreshSnapshot(); return }
+        if !busy && !startDispatched && !isPlaying {
             beginCommand()
-            execute("start-track", args: attempt >= 3 ? "true" : "false")
+            execute("start-track", args: "{id:\(ticket.id),fallback:\(attempt >= 3)}")
         } else if !busy {
             refreshSnapshot()
         }
@@ -3308,6 +3482,7 @@ final class OneMusicLoginTest:
                 return
             }
 
+            guard self.sequence == ticket.id else { return }
             self.scheduleStart(track, attempt: attempt + 1)
         }
     }
@@ -3323,9 +3498,9 @@ final class OneMusicLoginTest:
 
         let failedStart = autoStartTrack
         autoStartTrack = nil
-        if let failedStart {
+        if failedStart != nil {
             startAttempts.append("navigation-error=\(e.code)")
-            failedWidgetStart = failedStart
+            finishStart(.navigationError)
         }
         resetPage()
 
@@ -3339,6 +3514,7 @@ final class OneMusicLoginTest:
         withError error: Error
     ) {
 
+        guard expectedNavigation == nil || expectedNavigation === navigation else { return }
         failure(error)
     }
 
@@ -3348,6 +3524,7 @@ final class OneMusicLoginTest:
         withError error: Error
     ) {
 
+        guard expectedNavigation == nil || expectedNavigation === navigation else { return }
         failure(error)
     }
 }
@@ -5121,6 +5298,17 @@ struct ContentView: View, MusicCommandHandling {
     @State private var exportingDiagnostics = false
     @State private var diagnosticExportFailed = false
     @State private var diagnosticLaunchTime: Double?
+    @State private var launchDeadline: Double?
+    private func armLaunchBudget(_ deadline: Double) {
+        launchDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - ProcessInfo.processInfo.systemUptime)) {
+            guard launchDeadline == deadline, flow.intent != nil else { return }
+            flow.cancelPlayback()
+            cancelFlowSearch()
+            flowErrorCategory = "timeout"
+            flowReason = "catalog-timeout"
+        }
+    }
     @State private var entertainment = EntertainmentEngine()
     @AppStorage("plusone.games.finished") private var gamesFinished = 0
     @State private var voiceRouter = VoiceCommandBridge()
@@ -5132,7 +5320,7 @@ struct ContentView: View, MusicCommandHandling {
     @State private var lastDuckingEvent = ""
     @AppStorage("plusone.experimentalMusicDucking") private var experimentalMusicDucking = true
     @AppStorage("plusone.persistentAudioSession") private var persistentAudioSession = true
-    private let musicDuckingPercent = 15
+    private let musicDuckingPercent = 10
     @State private var skipDislikedAfterVoice = false
     @State private var voiceRecovering = false
     @State private var voiceRecoveryOwner: UUID?
@@ -5441,6 +5629,7 @@ struct ContentView: View, MusicCommandHandling {
         } else if stopReason == "pause" || stopReason == "stopped" {
             return
         }
+        if !explicit { armLaunchBudget(ProcessInfo.processInfo.systemUptime + 17) }
         flow.requestPlayback(intent, explicit: explicit)
         finishFlowIfReady()
         if flow.intent != nil { discoverReserve() }
@@ -5570,7 +5759,9 @@ struct ContentView: View, MusicCommandHandling {
         lastConfirmedStart = false
         trackEnded = false
         queueNavigation.request(track, previous: previous)
-        test.openTrack(track, start: true)
+        let kind: PlayerAttempt.Kind = previous ? .previous : (currentOrigin == .manual ? .manual : .automatic)
+        test.openTrack(track, start: true, kind: kind, deadline: launchDeadline)
+        launchDeadline = nil
         showsMusicPanel = false
     }
 
@@ -5587,6 +5778,14 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func applyMusicCommand(_ command: MusicCommand, fromVoice: Bool) -> MusicCommandResult {
+        switch command {
+        case .play, .playReference, .next, .previous, .startFlow, .resume:
+            let end = (fromVoice ? voice.playbackDeadline : nil).map { $0 - 0.25 } ?? (ProcessInfo.processInfo.systemUptime + 17)
+            guard end > ProcessInfo.processInfo.systemUptime else { return .unavailable }
+            armLaunchBudget(end)
+        case .pause, .stopFlow: launchDeadline = nil
+        default: break
+        }
         if !fromVoice {
             switch command {
             case .play, .playReference, .pause, .resume, .next, .previous, .startFlow, .stopFlow, .seekTo:
@@ -5913,6 +6112,7 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func verifyDuckedPlayback(turn: UUID, target: VoicePlaybackEvidence) async {
+        defer { test.trace(.recovery) }
         func ownership() -> VoiceRecoveryOwnership {
             VoiceRecoveryOwnership.check(target: target, current: voicePlaybackEvidence,
                 ownsRecovery: voiceRecoveryOwner == turn, voiceBusy: voice.state.isBusy || duckingTurn != nil,
@@ -6134,13 +6334,20 @@ struct ContentView: View, MusicCommandHandling {
                 (before.song != nil && before.song != observed.song) {
                 return .failed
             }
-            return .confirmed
+            return test.snapshot?.mediaMuted == true || test.snapshot?.mediaVolume == 0 ||
+                AVAudioSession.sharedInstance().outputVolume == 0 ? .failed : .confirmed
         case let .playReference(track):
-            if test.failedWidgetStart == track && queueNavigation.pending == nil { return .failed }
-            return test.confirmedWidgetTrack == track ? .confirmed : .pending
+            guard let ticket = test.attempt, ticket.track == track else { return .failed }
+            return ticket.voiceOutcome(test.snapshot, systemVolume: AVAudioSession.sharedInstance().outputVolume, playing: test.isPlaying)
         case .startFlow, .next, .previous:
-            if test.isPlaying, let song = test.snapshot?.songKey,
-               test.generation != before?.generation || song != before?.song { return .confirmed }
+            if let ticket = test.attempt, test.generation != before?.generation {
+                return ticket.voiceOutcome(test.snapshot, systemVolume: AVAudioSession.sharedInstance().outputVolume, playing: test.isPlaying)
+            }
+            if test.isPlaying, let song = test.snapshot?.songKey, song != before?.song {
+                return test.snapshot?.mediaMuted == true || test.snapshot?.mediaVolume == 0 ||
+                    AVAudioSession.sharedInstance().outputVolume == 0 ? .failed : .confirmed
+            }
+            if flowReason == "catalog-timeout" { return .failed }
             if flow.state == .exhausted, queueNavigation.pending == nil { return .failed }
             if (flowReason == "theme-refill-no-match" || flowReason == "theme-exhausted"),
                flow.intent == nil, queueNavigation.pending == nil { return .failed }
@@ -6195,7 +6402,8 @@ struct ContentView: View, MusicCommandHandling {
         guard !search.busy else { finish(.failed); return }
         cancelFlowSearch()
         guard !search.isBusy else { finish(.failed); return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 18.5) { finish(.failed) }
+        let remaining = (voice.playbackDeadline ?? (ProcessInfo.processInfo.systemUptime + 18)) - ProcessInfo.processInfo.systemUptime
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, remaining - 0.5)) { finish(.failed) }
         search.run(query, origin: .automatic, onResults: { items in
             finish(VoiceIntentParser.voicedCatalogMatch(query: query, in: items))
         }, onFailure: {
@@ -6212,7 +6420,7 @@ struct ContentView: View, MusicCommandHandling {
         let candidates = selection.candidates.filter { VoiceIntentParser.normalize($0.artist) != sourceArtist }
         for (index, candidate) in candidates.prefix(3).enumerated() {
             guard stillCurrent(), !Task.isCancelled, !search.isBusy else { return 0 }
-            let tracks = await readThemeCatalog(candidate.query)
+            guard let tracks = await readThemeCatalog(candidate.query, deadline: voice.playbackDeadline) else { return -1 }
             guard stillCurrent(), !Task.isCancelled else { return 0 }
             guard let track = ThemeRefill.match(candidate, in: tracks) else { continue }
             let added = installVoiceSelection(selection, confirmed: [track])
@@ -6248,20 +6456,23 @@ struct ContentView: View, MusicCommandHandling {
         return added
     }
 
-    private func readThemeCatalog(_ query: String) async -> [CatalogTrack] {
-        guard !search.isBusy else { return [] }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<[CatalogTrack], Never>) in
+    private func readThemeCatalog(_ query: String, deadline: Double?) async -> [CatalogTrack]? {
+        let budget = min(5, (deadline ?? .infinity) - ProcessInfo.processInfo.systemUptime)
+        guard !search.isBusy, budget > 0 else { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<[CatalogTrack]?, Never>) in
             var pending = true
-            let complete: ([CatalogTrack]) -> Void = { tracks in
+            let complete: ([CatalogTrack]?) -> Void = { tracks in
                 guard pending else { return }
                 pending = false
                 continuation.resume(returning: tracks)
             }
-            let request = search.run(query, origin: .automatic, onResults: complete, onFailure: { complete([]) })
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            let request = search.run(query, origin: .automatic, onResults: { complete($0) }, onFailure: {
+                complete(self.search.automaticReport.stage == "empty" ? [] : nil)
+            })
+            DispatchQueue.main.asyncAfter(deadline: .now() + budget) {
                 guard pending else { return }
+                complete(nil)
                 if let request { self.search.cancelAutomatic(ownedBy: request) }
-                complete([])
             }
         }
     }
@@ -6296,8 +6507,16 @@ struct ContentView: View, MusicCommandHandling {
                     return
                 }
                 let started = ProcessInfo.processInfo.systemUptime
-                let rows = await readThemeCatalog(query.text)
+                let rows = await readThemeCatalog(query.text, deadline: flow.intent == nil ? nil : launchDeadline)
                 guard !Task.isCancelled, themeOwner == owner else { return }
+                guard let rows else {
+                    if flow.intent != nil {
+                        flow.cancelPlayback()
+                        flowReason = "catalog-timeout"
+                        flowErrorCategory = "timeout"
+                    }
+                    return
+                }
                 voice.diagnosticTimeline.record(.musicRefill, durationMs: Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
                 let accepted = query.confirmed(in: rows)
                 let added = buildReserve(from: accepted)
@@ -6356,6 +6575,14 @@ struct ContentView: View, MusicCommandHandling {
             perform(.pause)
             return
         }
+        if let cancelled = test.attempt, cancelled.result == .cancelled {
+            perform(.playReference(cancelled.track))
+            return
+        }
+        if let failed = test.failedWidgetStart {
+            perform(.playReference(failed))
+            return
+        }
         if !trackEnded, test.playedSong != nil {
             perform(.resume)
             return
@@ -6364,8 +6591,14 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private var flowStatusMessage: String? {
+        if test.failedWidgetStart != nil {
+            return test.attempt?.result == .denied ? "Доступ отклонён. Проверь вход и нажми Play." : "Запуск не подтверждён. Нажми Play для повтора."
+        }
+        if test.isPlaying && (test.snapshot?.mediaMuted == true || test.snapshot?.mediaVolume == 0 || AVAudioSession.sharedInstance().outputVolume == 0) {
+            return "Позиция меняется. Проверь звук плеера и громкость iPad."
+        }
         if flow.intent != nil && !test.isPlaying { return "Подбираем музыку…" }
-        guard flow.state == .exhausted || flowErrorCategory == "widget-start" else { return nil }
+        guard flow.state == .exhausted || flowErrorCategory == "widget-start" || flowReason == "catalog-timeout" else { return nil }
         switch flowErrorCategory {
         case "filtered": return "В выдаче нет подходящих новых треков."
         case "empty": return "Яндекс Музыка не нашла треки для автоподбора."
@@ -7243,7 +7476,7 @@ struct ContentView: View, MusicCommandHandling {
 
             .disabled(
                 (flow.intent == nil && queueNavigation.pending == nil) &&
-                (!test.ready || !test.isWidget || test.busy)
+                test.failedWidgetStart == nil && test.attempt?.result != .cancelled && (!test.ready || !test.isWidget || test.busy)
             )
 
             if let message = flowStatusMessage {
@@ -7325,7 +7558,7 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6.4")
+            Text("+ONE / WebKit v10.6.5")
 
                 .font(.headline.italic())
 
@@ -7420,6 +7653,7 @@ struct ContentView: View, MusicCommandHandling {
                 .disabled(!test.canGoBack)
                 Button("Обновить Яндекс") {
                     showsMusicPanel = false
+                    queueNavigation.cancelPending()
                     test.reload()
                 }
                 Button(showDiagnostics ? "Скрыть диагностику" : "Показать диагностику") {
@@ -7620,7 +7854,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6.4 · воспроизведение",
+            "+ONE v10.6.5 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -7645,7 +7879,8 @@ struct ContentView: View, MusicCommandHandling {
         ].joined(separator: "\n")
     }
 
-    private var diagnosticRoute: DiagnosticTimeline.Route {
+    private var diagnosticRoute: DiagnosticTimeline.Route { Self.outputRoute }
+    private static var outputRoute: DiagnosticTimeline.Route {
         let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
         if ports.contains(where: { [.bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains($0) }) { return .bluetooth }
         if ports.contains(.airPlay) { return .airPlay }
@@ -7658,8 +7893,8 @@ struct ContentView: View, MusicCommandHandling {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.4",
-            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "19",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.5",
+            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "20",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
             capture: .init(microphoneAvailable: AVAudioApplication.shared.recordPermission == .granted,
@@ -7670,7 +7905,8 @@ struct ContentView: View, MusicCommandHandling {
             playback: .init(playing: test.isPlaying, queueCount: musicQueue.tracks.count,
                             reserveCount: autoReserve.count, artistCount: playbackLog.recentArtists.count,
                             completedSongs: test.completedSongs, launchFailures: flow.launchFailures,
-                            navigationPending: queueNavigation.pending != nil),
+                            navigationPending: queueNavigation.pending != nil, sessionTrace: test.sessionTrace,
+                            sessionStarts: test.sessionStarts, sessionFailures: test.sessionFailures),
             router: .init(aiSettings.sessionUsage), completedGames: gamesFinished, wake: timeline.counters,
             session: timeline.session, events: timeline.events)
     }
@@ -8018,8 +8254,20 @@ struct ContentView: View, MusicCommandHandling {
             if previous == .playing, next == .finished { gamesFinished = min(100_000, gamesFinished + 1) }
         }
         .onChange(of: test.snapshotSequence) { _, _ in observeMusicDucking() }
-        .onChange(of: test.confirmedWidgetTrack) { _, track in
-            guard let track else { return }
+        .onChange(of: test.attempt) { _, ticket in
+            guard let ticket, ticket == test.attempt, !ticket.completed, let result = ticket.result else { return }
+            let track = ticket.track
+            guard result == .moving else {
+                guard track == queueNavigation.pending else { return }
+                diagnosticLaunchTime = nil
+                queueNavigation.cancelPending()
+                flow.cancelPlayback()
+                flowReason = "playing-unconfirmed"
+                flowErrorCategory = "widget-start"
+                return
+            }
+            guard stopReason != "pause", stopReason != "stopped" else { return }
+            flowErrorCategory = "none"
             if let started = diagnosticLaunchTime {
                 voice.diagnosticTimeline.record(.musicLaunch, durationMs: Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
                 diagnosticLaunchTime = nil
@@ -8061,7 +8309,8 @@ struct ContentView: View, MusicCommandHandling {
             else if test.isPlaying { refillIfNeeded() }
         }
         .onChange(of: test.completedSongs) { _, _ in
-            guard queueNavigation.pending == nil else {
+            guard stopReason != "pause", stopReason != "stopped",
+                  test.attempt?.completed != false, queueNavigation.pending == nil else {
                 queueEndDecision = "pending-launch"
                 return
             }
@@ -8069,26 +8318,13 @@ struct ContentView: View, MusicCommandHandling {
             queueEndDecision = "natural-end"
             requestFlowPlayback(.naturalEnd, explicit: false)
         }
-        .onChange(of: test.failedWidgetStart) { _, track in
-            guard let track, track == queueNavigation.pending else { return }
-            diagnosticLaunchTime = nil
-            queueNavigation.cancelPending()
-            flowReason = "playing-unconfirmed"
-            flowErrorCategory = "widget-start"
-            guard currentOrigin == .automatic else { return }
-            autoReserve.removeAll { $0.track.trackID == track.trackID }
-            failedAutomaticTracks.insert(track)
-            guard stopReason != "pause", stopReason != "stopped",
-                  let launchIntent, flow.retryAfterLaunchFailure(launchIntent) else { return }
-            finishFlowIfReady()
-            if flow.intent != nil { discoverReserve() }
-        }
     }
 
     var body: some View {
         playbackObservers
         .onAppear {
 
+            test.routeType = { Self.outputRoute }
             configureVoice()
             voice.loadDiagnostics(from: .standard)
             LegacyMusicGain.remove(from: .standard)
@@ -8122,6 +8358,7 @@ struct ContentView: View, MusicCommandHandling {
                 $0.outputs.map(\.uid) != AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid)
             } ?? (reason == .oldDeviceUnavailable)
             let deviceChanged = outputsChanged && (reason == .oldDeviceUnavailable || reason == .newDeviceAvailable)
+            if outputsChanged { test.routeChanged() }
             if deviceChanged { invalidateVoiceRecovery(reason: "output-route-changed") }
             voice.recordRouteChange(String(reason.rawValue), abort: deviceChanged && reason == .oldDeviceUnavailable,
                                     deviceChanged: deviceChanged)

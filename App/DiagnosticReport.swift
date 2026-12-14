@@ -142,6 +142,31 @@ struct DiagnosticTimeline {
     }
 }
 
+/// Process-local counters and a bounded trace. No free-form strings from the page.
+struct PlayerTrace: Encodable {
+    enum Event: String, Encodable { case requested, dispatch, outcome, source, level, route, duck, ended, pause, recovery }
+    enum Path: String, Encodable { case row = "track-button", header = "single-widget-header", session = "media-session" }
+    enum Fade: String, Encodable {
+        case down = "fading-down", up = "fading-up", ducked, restored, unsupported, stale
+        case missing = "no-element", changed = "source-changed", rejected = "restore-rejected"
+    }
+    let event: Event
+    let attempt, generation, revision: Int
+    let kind: PlayerAttempt.Kind?
+    let result: PlayerAttempt.Result?
+    let path: Path?
+    let at: Double
+    let previousAt, previousPosition, position: Double?
+    let media, ready: Int?
+    let paused, seeking, ended, muted: Bool?
+    let volume, base, target, readback: Double?
+    let lease: Int?
+    let fade: Fade?
+    let route: DiagnosticTimeline.Route
+    let systemVolume: Float
+    let webState: Int
+}
+
 struct DiagnosticReport: Encodable {
     struct Capture: Encodable {
         let microphoneAvailable: Bool
@@ -160,6 +185,9 @@ struct DiagnosticReport: Encodable {
         let completedSongs: Int
         let launchFailures: Int
         let navigationPending: Bool
+        var sessionTrace: [PlayerTrace]? = nil
+        var sessionStarts: Int? = nil
+        var sessionFailures: Int? = nil
     }
 
     let schema = 1

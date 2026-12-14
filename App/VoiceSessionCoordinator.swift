@@ -308,7 +308,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.6.4 · голос",
+            "+ONE v10.6.5 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -448,6 +448,10 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var turnStart = Date()
     private var recognitionStarted: TimeInterval?
     private var commandStarted: Date?
+    private(set) var playbackDeadline: Double?
+    private func startPlaybackBudget() {
+        if playbackDeadline == nil { playbackDeadline = ProcessInfo.processInfo.systemUptime + endpoint.commandWait }
+    }
     private var beforeDucking: VoicePlaybackEvidence?
     private var audioOwned = false
     private var duckOwned = false
@@ -852,6 +856,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         turnStart = Date()
         recognitionStarted = nil
         commandStarted = nil
+        playbackDeadline = nil
         beforeDucking = nil
         originalMusic = nil
         confirmedMusic = nil
@@ -1254,6 +1259,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                     self.speak(value)
                 case let .playQuery(query): self.run(.playQuery(query))
                 case let .musicSelection(selection):
+                    self.startPlaybackBudget()
                     let count = await self.router?.prepareSelection(selection, stillCurrent: { [weak self] in
                         self?.sessionID == id && self?.cloudTurn == id
                     }) ?? 0
@@ -1263,7 +1269,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                         self.run(.playMusic)
                     } else {
                         self.continueAfterAnswer = true
-                        self.speak("Не нашёл подходящих записей. Уточни, что поставить.")
+                        self.speak(count < 0 ? "Каталог не ответил. Попробуй ещё раз." : "Не нашёл подходящих записей. Уточни, что поставить.")
                     }
                 case let .queueQuery(query):
                     self.router?.resolveCatalog(query) { [weak self] result in
@@ -1328,11 +1334,13 @@ final class VoiceSessionCoordinator: ObservableObject {
             diagnostics.parameters = "catalog-query"
             diagnostics.commandOutcome = VoiceCommandOutcome.pending.rawValue
             guard let router, let id = sessionID else { speak(VoiceLines.notFound); return }
+            startPlaybackBudget()
+            let budget = endpoint.commandWait
             commandTask = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(19))
+                try? await Task.sleep(for: .seconds(budget))
                 guard !Task.isCancelled, let self, self.sessionID == id, self.state == .thinking else { return }
                 self.diagnostics.commandOutcome = VoiceCommandOutcome.failed.rawValue
-                self.speak(VoiceLines.notFound)
+                self.speak("Каталог не ответил. Попробуй ещё раз.")
             }
             router.resolveCatalog(query) { [weak self] result in
                 guard let self, id == self.sessionID, self.state == .thinking else { return }
@@ -1348,6 +1356,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                     case let .choices(options):
                         self.offerChoices(options)
                     case .ambiguous: self.speak(VoiceLines.ambiguous)
+                    case .failed: self.speak("Каталог недоступен. Попробуй ещё раз.")
                     default: self.speak(VoiceLines.notFound)
                     }
                 }
@@ -1398,6 +1407,7 @@ final class VoiceSessionCoordinator: ObservableObject {
             speak("Не получилось восстановить звуковую сессию.")
             return
         }
+        startPlaybackBudget()
         let before = router.observePlayback()
         let result = router.perform(command)
         switch result {
@@ -1412,7 +1422,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         activeCommand = (command, before)
         commandTask = Task { [weak self, weak router] in
             guard let self, let router else { return }
-            let deadline = ProcessInfo.processInfo.systemUptime + self.endpoint.commandWait
+            let deadline = self.playbackDeadline ?? (ProcessInfo.processInfo.systemUptime + self.endpoint.commandWait)
             var verdict = router.outcome(for: command, before: before)
             while verdict == .pending || verdict == .accepted {
                 guard self.sessionID == id, !Task.isCancelled else { return }

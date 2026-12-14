@@ -13,6 +13,53 @@ final class PlaybackClockTests: XCTestCase {
                       visualProgressPercent: nil, albumPlayCandidates: nil, lastSeekOutcome: nil)
     }
 
+    func testBridgeProgressCommitsQueueOnceButSilenceCannotConfirmVoice() throws {
+        let raw = #"{"track":"A","artist":"Test","actions":[],"positionTrack":"A","positionArtist":"Test","lastReportedPosition":{"duration":120,"position":2,"playbackRate":1,"reportedAt":1000,"serial":1},"mediaIdentity":7,"mediaSeconds":2,"mediaPaused":false,"mediaReadyState":4,"mediaMuted":true,"mediaVolume":0.8}"#
+        let first = try JSONDecoder().decode(MusicSnapshot.self, from: Data(raw.utf8))
+        var next = first
+        next.mediaSeconds = 3
+        XCTAssertEqual(PlaybackObservation.reconcile(next, previous: first, native: .playing), .playing)
+        let track = try XCTUnwrap(YandexTrackReference("https://music.yandex.ru/album/9/track/15"))
+        var queue = MusicQueue(links: track.shareLink)
+        var nav = QueueNavigation()
+        nav.request(track, previous: false)
+        var start = PlayerAttempt(id: 3, track: track, kind: .manual, deadline: 17)
+        XCTAssertFalse(start.resolve(.moving, id: 1, now: 1))
+        XCTAssertEqual(queue.nextUp, track)
+        XCTAssertTrue(start.resolve(.moving, id: 3, now: 2))
+        nav.confirm(start.track, queue: &queue)
+        XCTAssertNil(queue.nextUp)
+        XCTAssertEqual(nav.current, track)
+        XCTAssertEqual(start.voiceOutcome(next, systemVolume: 1, playing: true), .failed)
+        next.mediaMuted = false
+        next.mediaVolume = 0
+        XCTAssertEqual(start.voiceOutcome(next, systemVolume: 1, playing: true), .failed)
+        next.mediaVolume = 0.8
+        XCTAssertEqual(start.voiceOutcome(next, systemVolume: 0, playing: true), .failed)
+        XCTAssertEqual(start.voiceOutcome(next, systemVolume: 1, playing: true), .confirmed)
+        XCTAssertEqual(PlaybackObservation.reconcile(next, previous: next, native: .playing), .buffering)
+        next.mediaSeeking = true
+        XCTAssertEqual(PlaybackObservation.reconcile(next, previous: first, native: .playing), .seeking)
+        next.mediaSeeking = false
+        next.mediaIdentity = 8
+        XCTAssertEqual(PlaybackObservation.reconcile(next, previous: first, native: .playing), .uncertain)
+        XCTAssertFalse(start.resolve(.moving, id: 3, now: 3))
+        XCTAssertTrue(start.consumeEnd(id: 3))
+        XCTAssertFalse(start.consumeEnd(id: 3))
+    }
+
+    func testLateProgressAndCancellationAreTerminal() throws {
+        let track = try XCTUnwrap(YandexTrackReference("https://music.yandex.ru/album/9/track/15"))
+        for cause in [PlayerAttempt.Result.cancelled, .denied, .handlerError, .timeout] {
+            var start = PlayerAttempt(id: 2, track: track, kind: .automatic, deadline: 17)
+            XCTAssertTrue(start.resolve(cause == .timeout ? .moving : cause, id: 2, now: cause == .timeout ? 17 : 1))
+            XCTAssertEqual(start.result, cause)
+            XCTAssertFalse(start.resolve(.moving, id: 2, now: 18))
+            XCTAssertFalse(start.consumeEnd(id: 2))
+            XCTAssertEqual(start.voiceOutcome(nil, systemVolume: 1, playing: false), .failed)
+        }
+    }
+
     func testPauseResumeAndStalePollPreservePosition() throws {
         var clock = PlaybackClock()
         let first = sample("A", position: 10)
@@ -308,6 +355,7 @@ final class MusicQueueTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(1_300))
         let clicksAfterPause = try await player.web.evaluateJavaScript("window.playClicks || 0") as? Int
         XCTAssertEqual(clicksAfterPause, clicks)
+        XCTAssertEqual(player.attempt?.result, .cancelled)
     }
 
     @MainActor

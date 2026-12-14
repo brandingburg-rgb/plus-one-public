@@ -368,3 +368,86 @@ test('late async seek failure cannot overwrite a newer seek outcome', async () =
     assert.equal(run('inspect').lastSeekOutcome.id, 'second');
     assert.equal(run('inspect').lastSeekOutcome.status, 'resolved');
 });
+
+// Synthetic regressions. Append inside Tests/media-bridge.test.mjs after player().
+test('a muted or zero-volume element must be distinguishable from audible-capable progress', () => {
+    const { run, MediaElement, send } = player();
+    const element = Object.assign(new MediaElement(), {
+        paused: false, ended: false, seeking: false, currentTime: 2, readyState: 4,
+        volume: 0.8, muted: false,
+    });
+    send('playing', element);
+    const samples = [[false, 0.8], [true, 0.8], [false, 0]].map(([muted, volume]) => {
+        element.muted = muted;
+        element.volume = volume;
+        element.currentTime += 0.5;
+        const sample = run('inspect');
+        return [sample.mediaSeconds, sample.mediaMuted, sample.mediaVolume];
+    });
+    assert.deepEqual(samples, [[2.5, false, 0.8], [3, true, 0.8], [3.5, false, 0]]);
+});
+
+test('a failed Media Session handler must not be reported as dispatched', () => {
+    const { media, run } = player('/iframe/album/9/track/15');
+    media.playbackState = 'none';
+    let calls = 0;
+    media.setActionHandler('play', () => { calls++; throw new Error('synthetic'); });
+    const first = run('start-track', true);
+    const second = run('start-track', true);
+    assert.deepEqual([first.startStatus, first.route ?? null, second.startStatus, second.route ?? null],
+        ['handler-error', null, 'handler-error', null]);
+    assert.equal(calls, 1); // Same attempt. An explicit new attempt must have a new ID.
+});
+
+test('a new turn after a media switch during fade-up ducks the current element', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const a = Object.assign(new MediaElement(), { volume: 1, paused: false });
+    const b = Object.assign(new MediaElement(), { volume: 0.8, paused: false });
+    send('playing', a);
+    run('duck-begin', [1, 10]);
+    elapse(350);
+    run('duck-end', 1);
+    elapse(100);
+    a.paused = true;
+    send('playing', b);
+    run('duck-begin', [2, 10]);
+    elapse(550);
+    assert.deepEqual([a.volume, b.volume].map(x => +x.toFixed(4)), [1, 0.08]);
+    assert.equal(run('duck-end', 1).status, 'stale');
+    run('duck-end', 2);
+    elapse(550);
+    assert.ok(Math.abs(b.volume - 0.8) < 1e-5);
+});
+
+test('late rejection is terminal until explicit retry, stale callbacks cannot revoke new dispatch', async () => {
+    const { media, run } = player('/iframe/album/9/track/15');
+    let reject;
+    let calls = 0;
+    media.setActionHandler('play', () => { calls++; return new Promise((_, fail) => { reject = fail; }); });
+    const start = id => run('start-track', { id, fallback: true });
+    assert.equal(start(1).route, 'media-session');
+    reject({name:'NotAllowedError'});
+    await new Promise(setImmediate);
+    assert.equal(run('inspect').dispatchFailure, 'access-denied');
+    assert.equal(start(1).route, undefined);
+    assert.equal(calls, 1);
+    assert.equal(start(2).route, 'media-session');
+    const old = reject;
+    start(3);
+    old({});
+    await new Promise(setImmediate);
+    assert.equal(start(2).startStatus, 'stale');
+    assert.equal(start(3).startStatus, 'already-dispatched');
+    assert.equal(calls, 3);
+});
+
+test('missing levels stay unknown, changing elements changes identity', () => {
+    const { send, run, MediaElement } = player();
+    const a = new MediaElement();
+    send('playing', a);
+    const first = run('inspect');
+    assert.equal(first.mediaVolume, null);
+    assert.equal(first.mediaMuted, null);
+    send('playing', new MediaElement());
+    assert.notEqual(first.mediaIdentity, run('inspect').mediaIdentity);
+});

@@ -1,3 +1,4 @@
+import UIKit
 import CoreGraphics
 import Foundation
 import XCTest
@@ -18,6 +19,55 @@ final class PlusOneUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    func testTransportFitsBothOrientationsAndShortWindow() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--mock-playback", "--short-player"]
+        XCUIDevice.shared.orientation = .landscapeLeft
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
+        XCTAssertTrue(app.staticTexts["voice.answer"].waitForExistence(timeout: 10))
+        let next = app.buttons["Следующий трек"]
+        let previous = app.buttons["Предыдущий трек"]
+        let queue = app.buttons["music.upNext"]
+        let pause = app.buttons["Пауза"]
+        let seek = app.descendants(matching: .any).matching(identifier: "playback.seek").firstMatch
+        let volume = app.descendants(matching: .any).matching(identifier: "music.volume").firstMatch
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            XCUIDevice.shared.orientation = orientation
+            let tab = app.buttons["tab.music"]
+            XCTAssertTrue(tab.waitForExistence(timeout: 5))
+            for control in [next, previous, pause, queue, seek, app.buttons["voice.button"]] {
+                XCTAssertTrue(control.isHittable, control.label)
+                XCTAssertGreaterThanOrEqual(control.frame.minY, app.textFields["music.search"].frame.maxY)
+                XCTAssertLessThanOrEqual(control.frame.maxY, tab.frame.minY)
+                XCTAssertTrue(app.frame.contains(control.frame))
+            }
+            XCTAssertTrue(volume.exists)
+            XCTAssertLessThanOrEqual(seek.frame.maxY, pause.frame.minY)
+            XCTAssertLessThanOrEqual(pause.frame.maxY, volume.frame.minY)
+            XCTAssertLessThanOrEqual(volume.frame.maxY, tab.frame.minY)
+            XCTAssertFalse(queue.frame.intersects(next.frame))
+            XCTAssertLessThanOrEqual(app.staticTexts["voice.answer"].frame.maxY, queue.frame.minY)
+            capture(orientation == .portrait ? "13 Portrait" : "14 Short landscape")
+        }
+        pause.tap()
+        app.buttons["Воспроизвести"].tap()
+        next.tap()
+        XCTAssertTrue(app.staticTexts["Тестовый трек B"].waitForExistence(timeout: 5))
+        previous.tap()
+        XCTAssertTrue(app.staticTexts["Тестовый трек A"].waitForExistence(timeout: 5))
+        queue.tap()
+        XCTAssertTrue(app.navigationBars["Далее"].waitForExistence(timeout: 5))
+        app.buttons["Готово"].tap()
+        app.terminate()
+        app.launchArguments = ["--mock-playback", "--empty-player"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Найди песню выше или нажми Play."].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["Воспроизвести"].isHittable)
+        XCTAssertTrue(queue.isHittable)
+        capture("15 Empty")
     }
 
     func testEntertainmentAndVisibleQueueKeepMockMusicPlaying() {
