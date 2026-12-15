@@ -252,6 +252,11 @@ final class PlusOneUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 8))
         field.tap()
         field.typeText("Test Artist")
+        // The keyboard can finish before accessibility publishes the final characters.
+        let fullQuery = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "Test Artist"), object: field
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [fullQuery], timeout: 8), .completed)
         XCTAssertEqual(field.value as? String, "Test Artist")
         XCTAssertTrue(field.isHittable)
         if app.keyboards.firstMatch.exists {
