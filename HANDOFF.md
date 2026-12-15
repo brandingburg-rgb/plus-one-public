@@ -1,3 +1,11 @@
+## 15.12.2026 · v10.6.5 build 20 · кандидат для проверки на iPad
+
+[CI 49486156275](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49486156275) на `60d6b777ae67034fc6114888f66faa1ffee71dcd` прошёл на стандартном macos-15-intel. Xcode 26.3, симулятор iPad A16 26.2, мок плеера. В xcresult 198/198 (180 unit, 18 UI), пропусков нет. Все четыре ранее упавших теста прошли. Release для устройства собран. Артефакт 16855188657, 15 PNG.
+
+`gh run download`, `scripts/package-ipad.ps1` и локальная проверка IPA успешно завершены. `artifacts/windows/PlusOne-iPadOS-v10.6.5-unsigned.ipa`, 1 659 539 байт, SHA-256 `E6290E879875D374B719B858F3C84F5021F30E3941AE0FC5ACB536AC133EDAD9`. CRC и файлы совпадают с CI, arm64, app.plusone.ipad, iPadOS 17+, 0755, иконка и ресурсы присутствуют, без подписи и шифрования. Gitleaks не нашёл совпадений в проверенных данных артефакта. Security Gate открыт.
+
+Сборка не принята. Следующий шаг — [проверка звука на iPad и Станции](docs/V10_6_5_IPAD_RETEST.md) и один JSON до перезапуска. До приёмки остаёмся на этапе A.
+
 # +ONE · точка продолжения 14.12.2026
 
 Исправления компоновки и тестов — c364f04. Проверяемый SHA 0d4b990b4151c27cd9f436f69c224f2f6232f164. [CI 49319022268](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49319022268), попытка 1 — GitHub не выделил macos-15-intel за 15 минут, 0 шагов, нет xcresult и IPA. Локально 80/80 Node, Swift syntax, diff и snapshot CLEAN. Security Gate открыт.
