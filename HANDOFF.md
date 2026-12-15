@@ -1,3 +1,9 @@
+# 10.6.6 build 21 · 15.12.2026
+
+Ветка feature/v10.6.6-voice-dialogue-quiz. Принятый плеер 60d6b77, сборка 4ca3abd, затем только UI-тест 6908b69 и документация. Результаты, команды, контрольная сумма и ограничения в PROJECT_STATUS.md. Не повторять CI 49501469999 без разрешения. В следующем прогоне проверить полный сценарий landscape search после синхронизации значения поля.
+
+Сначала docs/V10_6_6_IPAD_RETEST.md и JSON health. Сопоставить буферы, завершение потока, возврат после речи и маршрут. Не менять A2DP вслепую. См. docs/AI_HOST_BEHAVIOR.md, docs/DIAGNOSTICS_SCHEMA.md, docs/MUSIC_RECOMMENDATION_SPEC.md, docs/LOCAL_TTS_FEASIBILITY.md. Используется Apple TTS, перебивание кнопкой. Реальные сервисы не вызывались. Security Gate OPEN.
+
 ## 15.12.2026 · v10.6.5 build 20 · кандидат для проверки на iPad
 
 [CI 49486156275](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49486156275) на `60d6b777ae67034fc6114888f66faa1ffee71dcd` прошёл на стандартном macos-15-intel. Xcode 26.3, симулятор iPad A16 26.2, мок плеера. В xcresult 198/198 (180 unit, 18 UI), пропусков нет. Все четыре ранее упавших теста прошли. Release для устройства собран. Артефакт 16855188657, 15 PNG.

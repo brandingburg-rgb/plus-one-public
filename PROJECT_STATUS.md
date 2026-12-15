@@ -1,3 +1,12 @@
+# 15.12.2026 · 10.6.6 (21) · кандидат для диагностики
+
+Владелец принял плеер build 20 (60d6b77), Bluetooth, интерфейс и восстановление громкости. Ветка feature/v10.6.6-voice-dialogue-quiz от f796d5f. Сборка 4ca3abd. [Единственный CI 49501469999](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49501469999) на macos-15-intel завершился failure. Unit 187/187, UI 17/18, всего 204/205 без пропусков. Release device успешен. На 36,55 с UI-тест прочитал Test A, на 41,30 с в записи уже Test Artist. До отправки запроса тест не дошёл. 6908b69 добавил ожидание точного значения, проверка на Xcode ожидает следующего разрешённого запуска. Приложение после CI не менялось.
+
+Проверки Windows — node --test Tests/*.mjs 81/81, синтаксис 26 Swift (tree-sitter), git diff --check, node bench/snapshot-check.mjs, Gitleaks staged и dir артефакта без находок. GitHub CLI и Get-FileHash подтвердили digest артефакта 16862503456. scripts/package-ipad.ps1 и локальный verify-66-ipa.mjs подтвердили CRC, равенство содержимого CI, arm64 device, 0755, iPadOS 17, app.plusone.ipad, 10.6.6 (21), иконки, банк вопросов, разрешения, отсутствие подписи и шифрования.
+Локально artifacts/windows/PlusOne-iPadOS-v10.6.6-unsigned.ipa SHA-256 4DF5A58AD3753B390E7FBC97E36F8F06AAFF95516365F2D257212125E64C1D71.
+
+Security Gate OPEN. Реальная акустика, диалог, каталог, Bluetooth и уровни викторины на build 21 NOT VERIFIED. Далее [приёмка](docs/V10_6_6_IPAD_RETEST.md).
+
 ## 15.12.2026 · v10.6.5 build 20 · кандидат для проверки на iPad
 
 [CI 49486156275](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49486156275) на `60d6b777ae67034fc6114888f66faa1ffee71dcd` прошёл на стандартном macos-15-intel. Xcode 26.3, симулятор iPad A16 26.2, мок плеера. В xcresult 198/198 (180 unit, 18 UI), пропусков нет. Все четыре ранее упавших теста прошли. Release для устройства собран. Артефакт 16855188657, 15 PNG.
