@@ -25,6 +25,45 @@ enum SpeechRecognitionError: String, Error {
 }
 
 /// The honest, copyable state of the speech layer. It contains no transcript.
+/// Tap-local meter. The callback never waits on the UI or retains audio.
+final class InputPulse: @unchecked Sendable {
+    struct Reading: Encodable {
+        var buffers = 0
+        var lastUptime: Double?
+        var meanDB: Double?
+        func stalled(since start: Double, now: Double) -> Bool {
+            now - max(start, lastUptime ?? start) >= 3
+        }
+    }
+    private let lock = NSLock()
+    private var reading = Reading()
+    func sample(_ buffer: AVAudioPCMBuffer) {
+        guard buffer.frameLength > 0 else { return }
+        var power: Double?
+        if let first = buffer.floatChannelData?[0] {
+            var total = 0.0
+            var count = 0
+            for i in stride(from: 0, to: Int(buffer.frameLength), by: 16) {
+                let value = Double(first[i * buffer.stride])
+                total += value * value
+                count += 1
+            }
+            if total.isFinite { power = 10 * log10(max(1e-10, total / Double(count))) }
+        }
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        reading.buffers += 1
+        reading.lastUptime = ProcessInfo.processInfo.systemUptime
+        if let power { reading.meanDB = (reading.meanDB ?? power) * 0.9 + power * 0.1 }
+    }
+
+    func snapshot() -> Reading {
+        lock.lock()
+        defer { lock.unlock() }
+        return reading
+    }
+}
+
 struct SpeechDiagnostics: Equatable {
     var microphone = "—"
     var speech = "—"
@@ -48,6 +87,7 @@ struct WakeSegment {
 
 @MainActor
 protocol SpeechRecognizing: AnyObject {
+    var inputReading: InputPulse.Reading? { get }
     func startWake(module: WakeWordModule, result: @escaping (WakeSegment) -> Void,
                    failure: @escaping () -> Void) async throws
     func stopWake()
@@ -70,6 +110,7 @@ protocol SpeechRecognizing: AnyObject {
 }
 
 extension SpeechRecognizing {
+    var inputReading: InputPulse.Reading? { nil }
     func startWake(module: WakeWordModule, result: @escaping (WakeSegment) -> Void,
                    failure: @escaping () -> Void) async throws { throw SpeechRecognitionError.onDeviceUnavailable }
     func stopWake() {}
@@ -79,6 +120,8 @@ extension SpeechRecognizing {
 
 @MainActor
 final class SpeechRecognitionService: SpeechRecognizing {
+    private var pulse = InputPulse()
+    var inputReading: InputPulse.Reading? { pulse.snapshot() }
 
     private let locale: Locale
     private let allowsNetworkRecognition: () -> Bool
@@ -155,6 +198,7 @@ final class SpeechRecognitionService: SpeechRecognizing {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        request.contextualStrings = ["Плюсик", "Эминем", "Eminem", "караоке"]
         request.requiresOnDeviceRecognition = onDevice
         if onDevice { request.taskHint = .dictation }
         self.request = request
@@ -170,10 +214,11 @@ final class SpeechRecognitionService: SpeechRecognizing {
             cancel()
             throw SpeechRecognitionError.audioEngine
         }
+        let meter = InputPulse()
+        pulse = meter
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            meter.sample(buffer)
             request.append(buffer)
-            // Only a timestamp crosses the audio callback boundary. No sample
-            // buffers or sound levels are retained.
             guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             let count = Int(buffer.frameLength)
             var power: Float = 0
@@ -239,7 +284,10 @@ final class SpeechRecognitionService: SpeechRecognizing {
             let hardware = input.outputFormat(forBus: 0)
             guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw SpeechRecognitionError.audioEngine }
             let sink = try pipeline.sink(hardware: hardware)
+            let meter = InputPulse()
+            pulse = meter
             input.installTap(onBus: 0, bufferSize: 1024, format: hardware) { buffer, _ in
+                meter.sample(buffer)
                 sink.append(buffer)
             }
             tapInstalled = true

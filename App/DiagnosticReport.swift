@@ -9,7 +9,7 @@ struct DiagnosticTimeline {
         case routed, actionConfirmed, silentSuccess, synthesisStarted, modelResponse, modelFailure
         case modelRejected, localCommand, explicitClose, interrupted, musicRefill, musicLaunch
         case speaking, synthesisFinished, synthesisCancelled, synthesisFailed, gameAnswer, gameAdvance
-        case modelEmpty, modelMalformed, modelTruncated, modelSchemaRejected, modelNetworkFailure
+        case modelEmpty, modelMalformed, modelBadSyntax, modelEncodedAction, modelTruncated, modelSchemaRejected, modelNetworkFailure
     }
 
     struct Event: Codable {
@@ -167,6 +167,25 @@ struct PlayerTrace: Encodable {
     let webState: Int
 }
 
+struct VoiceHealth: Encodable {
+    enum End: String, Encodable { case finalResult, streamEnded, noBuffers, cancelled, recognitionError, finalTimeout, routeChange, startupError }
+    enum Input: String, Encodable { case builtIn, bluetooth, wired, other, absent }
+    enum After: String, Encodable { case waiting, listening, wake, followUp, idle, failed, interrupted }
+    var input: Input = .absent
+    var signal: InputPulse.Reading?
+    var recentBuffer = false
+    var lastEnd: End?
+    var streamRestarts = 0
+    var stalledRestarts = 0
+    var afterSpeech: After?
+    var speechMilliseconds: Int?
+    var ttsEngine: String?
+    var systemVoice: String?
+    var contextTurns = 0
+    var quizPercent: Int?
+    var modelIssue: DiagnosticTimeline.Kind?
+}
+
 struct DiagnosticReport: Encodable {
     struct Capture: Encodable {
         let microphoneAvailable: Bool
@@ -175,6 +194,7 @@ struct DiagnosticReport: Encodable {
         let awaitingName: Bool
         let awaitingReply: Bool
         let route: DiagnosticTimeline.Route
+        var health: VoiceHealth? = nil
     }
 
     struct Playback: Encodable {

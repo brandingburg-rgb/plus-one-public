@@ -759,7 +759,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6.5 · поиск",
+            "+ONE v10.6.6 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -1490,6 +1490,27 @@ final class OneMusicLoginTest:
     private var duckingSerial = 0
     private(set) var duckingLease: Int?
     private var duckingPercent: Int?
+    private(set) var quizPercent: Int?
+    private var quizLease: Int?
+
+    func updateQuizLevel(_ percent: Int?) {
+        guard quizPercent != percent else { return }
+        quizPercent = percent
+        if let percent {
+            let lease = reserveDuckingLease(percent: percent)
+            quizLease = lease
+            Task { [weak self] in
+                guard let self, self.duckingLease == lease else { return }
+                _ = await self.ducking("begin", lease: lease)
+            }
+        } else if let lease = quizLease {
+            quizLease = nil
+            guard duckingLease == lease else { return }
+            releaseDuckingLease(lease)
+            Task { [weak self] in _ = await self?.ducking("end", lease: lease) }
+        }
+    }
+
     func reserveDuckingLease(percent: Int) -> Int {
         duckingSerial += 1
         duckingLease = duckingSerial
@@ -1959,13 +1980,17 @@ final class OneMusicLoginTest:
         if (action === 'begin' && lease > duckLease) {
           duckLease = lease;
           duckingFactor = argument[1] / 100;
+          duckReport.factor = duckingFactor;
           duckEnabled = true;
           if (duckEntry && duckEntry.media !== activeMedia) restoreDuckEntry();
           // A new interaction can begin before a previous fade-up completes.
           // Keep the source baseline rather than multiplying the faded value.
           if (duckEntry) {
             const entry = duckEntry;
-            if (!volumeMatches(entry.media.volume, entry.last)) entry.base = entry.media.volume;
+            if (!volumeMatches(entry.media.volume, entry.last)) {
+              entry.base = entry.media.volume;
+              duckReport.base = entry.base;
+            }
             entry.from = entry.last = entry.media.volume;
             entry.target = entry.base * duckingFactor;
             entry.duration = 300;
@@ -5949,6 +5974,11 @@ struct ContentView: View, MusicCommandHandling {
         voiceRouter.onSelection = { [self] selection, stillCurrent in
             await self.prepareVoiceSelection(selection, stillCurrent: stillCurrent)
         }
+        voiceRouter.onAlbum = { [self] tracks in
+            guard let first = tracks.first, tracks.allSatisfy({ $0.albumID == first.albumID }) else { return 0 }
+            let album = MusicSelection(kind: .album, label: first.artist, candidates: [])
+            return self.installVoiceSelection(album, confirmed: tracks)
+        }
         voiceRouter.onArtistSelection = { [self] label, tracks in
             self.installVoiceSelection(MusicSelection(kind: .artist, label: label, candidates: []), confirmed: tracks)
         }
@@ -6037,6 +6067,10 @@ struct ContentView: View, MusicCommandHandling {
         duckingTurn = turn
         duckingVerified = false
         lastDuckingEvent = ""
+        if quizLevel != nil {
+            test.updateQuizLevel(quizLevel)
+            return "duckingMode=ducking owner=quiz"
+        }
         guard experimentalMusicDucking else {
             return "duckingMode=temporaryPause fallbackReason=disabled \(pauseMusicForVoice())"
         }
@@ -6074,6 +6108,10 @@ struct ContentView: View, MusicCommandHandling {
         guard duckingTurn == turn else { return }
         duckingTurn = nil
         duckingVerified = false
+        if test.quizPercent != nil {
+            duckingLease = nil
+            return
+        }
         guard let lease = duckingLease else {
             resumeMusicAfterVoice(allowResume)
             return
@@ -6404,8 +6442,10 @@ struct ContentView: View, MusicCommandHandling {
         guard !search.isBusy else { finish(.failed); return }
         let remaining = (voice.playbackDeadline ?? (ProcessInfo.processInfo.systemUptime + 18)) - ProcessInfo.processInfo.systemUptime
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, remaining - 0.5)) { finish(.failed) }
-        search.run(query, origin: .automatic, onResults: { items in
-            finish(VoiceIntentParser.voicedCatalogMatch(query: query, in: items))
+        let canonical = VoiceIntentParser.catalogQuery(query)
+        let lookup = canonical.hasPrefix("альбом ") ? String(canonical.dropFirst("альбом ".count)) : canonical
+        search.run(lookup, origin: .automatic, onResults: { items in
+            finish(VoiceIntentParser.voicedCatalogMatch(query: canonical, in: items))
         }, onFailure: {
             finish(.failed)
         })
@@ -6443,10 +6483,10 @@ struct ContentView: View, MusicCommandHandling {
             autoReserve = oldReserve
         } else {
             themeRefill = ThemeRefill()
-            themeRefill.seed(selection, sourceArtist: currentSong?.artist)
+            if selection.kind != .album { themeRefill.seed(selection, sourceArtist: currentSong?.artist) }
             if selection.kind == .artist && confirmed.allSatisfy({ $0.matchesArtist(selection.label) }) {
                 themeRefill.useOnlyArtist(selection.label)
-            } else {
+            } else if selection.kind != .album {
                 themeRefill.remember(confirmed, favorites: preferences.favoriteArtists)
             }
             let used = Set(excludedReferences.map(\.trackID))
@@ -7573,7 +7613,7 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6.5")
+            Text("+ONE / WebKit v10.6.6")
 
                 .font(.headline.italic())
 
@@ -7754,6 +7794,7 @@ struct ContentView: View, MusicCommandHandling {
                 }
                 Slider(value: $speechRate, in: 0.85...1.2, step: 0.05) { Text("Скорость речи") }
                 Slider(value: $speechPitch, in: 0.9...1.15, step: 0.05) { Text("Высота голоса") }
+                if let label = voice.activeVoiceLabel { Text(label).font(.caption) }
                 Button("Прослушать фразу") { voice.previewVoice() }.disabled(voice.state.isBusy)
                 Button("Сбросить настройки голоса") { selectedVoice = ""; speechRate = 1; speechPitch = 1 }
                 Text("Дополнительные голоса можно загрузить в системных настройках Универсального доступа, если они доступны для русского языка.").font(.footnote)
@@ -7869,7 +7910,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6.5 · воспроизведение",
+            "+ONE v10.6.6 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -7904,19 +7945,30 @@ struct ContentView: View, MusicCommandHandling {
         return .other
     }
 
+    private var voiceHealth: VoiceHealth {
+        var health = voice.healthSnapshot
+        health.quizPercent = test.quizPercent
+        let ports = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType)
+        if ports.contains(.builtInMic) { health.input = .builtIn }
+        else if ports.contains(.bluetoothHFP) || ports.contains(.bluetoothLE) { health.input = .bluetooth }
+        else if ports.contains(.headsetMic) || ports.contains(.usbAudio) { health.input = .wired }
+        else { health.input = ports.isEmpty ? .absent : .other }
+        return health
+    }
+
     private var diagnosticReport: DiagnosticReport {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.5",
-            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "20",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.6",
+            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "21",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
             capture: .init(microphoneAvailable: AVAudioApplication.shared.recordPermission == .granted,
                            recognitionActive: voice.partyCapture == .wakeReady || voice.partyCapture == .followUp || speech.recognitionTaskActive,
                            engineRunning: voice.captureEngineRunning,
                            awaitingName: voice.partyCapture == .wakeReady, awaitingReply: voice.partyCapture == .followUp,
-                           route: diagnosticRoute),
+                           route: diagnosticRoute, health: voiceHealth),
             playback: .init(playing: test.isPlaying, queueCount: musicQueue.tracks.count,
                             reserveCount: autoReserve.count, artistCount: playbackLog.recentArtists.count,
                             completedSongs: test.completedSongs, launchFailures: flow.launchFailures,
@@ -8266,12 +8318,20 @@ struct ContentView: View, MusicCommandHandling {
         return .infinity
     }
 
+    private var quizLevel: Int? {
+        QuizLevel.target(visible: screen == .entertainment, quiz: entertainment.game == .quiz,
+                         playing: entertainment.phase == .playing,
+                         results: entertainment.phase == .finished && voice.state.isBusy,
+                         speaking: voice.state == .speaking)
+    }
+
     private var playbackObservers: some View {
         playerLayout
         .frame(maxHeight: playerHeightLimit)
         .onChange(of: test.isPlaying) { _, playing in
             if playing { recoveryNotice = nil }
         }
+        .onChange(of: quizLevel, initial: true) { _, level in test.updateQuizLevel(level) }
         .onChange(of: entertainment.phase) { previous, next in
             if previous == .playing, next == .finished { gamesFinished = min(100_000, gamesFinished + 1) }
         }

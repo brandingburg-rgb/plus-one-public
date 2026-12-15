@@ -1,5 +1,54 @@
 import Foundation
 
+/// Hard cap per explicit activation. Silence with live buffers is healthy.
+struct CaptureRecovery {
+    private(set) var count = 0
+    mutating func take() -> Bool {
+        guard count < 2 else { return false }
+        count += 1
+        return true
+    }
+}
+
+enum SpokenReply {
+    static let retry = "Не получилось ответить. Повтори, пожалуйста."
+
+    static func clean(_ raw: String, brief: Bool = false) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.contains("{"), !text.contains("}"), !text.contains("```"),
+              !["malformed-json", "invalid-response", "finish_reason", "traceback", "http error", "api_key", "routerai error"]
+                .contains(where: { text.lowercased().contains($0) }) else { return retry }
+        func replace(_ pattern: String, _ value: String) {
+            text = text.replacingOccurrences(of: pattern, with: value, options: .regularExpression)
+        }
+        replace(#"\[([^\]]+)\]\([^)]+\)"#, "$1")
+        replace(#"\\+(?:[nrtbf]|u[0-9A-Fa-f]{4})"#, " ")
+        replace(#"(?m)^\s*(?:#{1,6}|>|[-*])\s+"#, "")
+        replace(#"[\\«»“”„\"*\x60]"#, "")
+        replace(#"(?<!\w)_|_(?!\w)"#, "")
+        replace(#"\s+"#, " ")
+        replace(#" +([,.!?:;])"#, "$1")
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return retry }
+        guard brief else { return text }
+        var output = ""
+        var sentences = 0
+        for word in text.split(separator: " ") {
+            if output.count + word.count > 139 || sentences == 3 || output.split(separator: " ").count >= 23 { break }
+            if !output.isEmpty { output += " " }
+            output += String(word)
+            if let end = word.last, ".!?…".contains(end) { sentences += 1 }
+        }
+        guard !output.isEmpty else { return retry }
+        if output != text, let last = output.last, !".!?…".contains(last) {
+            if let end = output.lastIndex(where: { "!?…".contains($0) }) { return String(output[...end]) }
+            if let stop = output.range(of: ". ", options: .backwards) { return String(output[...stop.lowerBound]) }
+            output += "…"
+        }
+        return output
+    }
+}
+
 // MARK: - Bounded conversation context
 //
 // A short, in-memory, bounded window of the current exchange. It is never

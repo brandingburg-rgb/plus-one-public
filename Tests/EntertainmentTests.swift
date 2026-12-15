@@ -3,6 +3,29 @@ import XCTest
 @testable import PlusOne
 
 final class EntertainmentTests: XCTestCase {
+    func testQuizMaintainsAbsoluteLevelsThroughResultsAndExit() throws {
+        var game = EntertainmentEngine()
+        func level(_ speaking: Bool, result: Bool = false) -> Int {
+            QuizLevel.target(visible: true, quiz: game.game == .quiz, playing: game.phase == .playing,
+                             results: result, speaking: speaking) ?? 100
+        }
+        XCTAssertEqual(level(false), 100)
+        game.start(.quiz, category: 8, people: 2, length: 5, shuffled: false)
+        for _ in 0..<5 {
+            XCTAssertEqual(level(false), 15)
+            XCTAssertEqual(level(true), 10)
+            let correct = try XCTUnwrap(game.card?.correct)
+            game.answer(correct)
+            XCTAssertEqual(level(false), 15)
+            game.advance()
+        }
+        XCTAssertEqual(game.phase, .finished)
+        XCTAssertEqual(level(true, result: true), 10)
+        XCTAssertEqual(level(false), 100)
+        XCTAssertNil(QuizLevel.target(visible: false, quiz: true, playing: true, results: false, speaking: false))
+        XCTAssertNil(QuizLevel.target(visible: true, quiz: false, playing: true, results: false, speaking: false))
+    }
+
     func testMixedQuizHasThirtyDistinctQuestionsAndRejectsAStaleAnswer() throws {
         var engine = EntertainmentEngine()
         engine.start(.quiz, category: 8, people: 2, length: 30)

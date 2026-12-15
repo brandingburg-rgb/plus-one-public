@@ -186,7 +186,7 @@ enum AIProviderError: Error, Equatable {
     case transport(String)
     case invalidResponse
     case emptyResponse
-    case malformedJSON
+    case malformedJSON, badSyntax, encodedAction
     case truncatedResponse
     case rateLimited(retryAfter: TimeInterval?)
     case quotaExceeded
@@ -204,6 +204,8 @@ enum AIProviderError: Error, Equatable {
         case .invalidResponse: return "invalid-response"
         case .emptyResponse: return "empty-response"
         case .malformedJSON: return "malformed-json"
+        case .badSyntax: return "invalid-json-syntax"
+        case .encodedAction: return "encoded-action"
         case .truncatedResponse: return "truncated-response"
         case .rateLimited: return "rate-limited"
         case .quotaExceeded: return "quota-exceeded"
@@ -386,6 +388,8 @@ final class RouterAIProvider: AIProvider {
         let kinds = request.allowedActions.map(\.rawValue).sorted().joined(separator: ", ")
         let system = """
         Контракт ведущего +ONE/2. Ты Плюсик, спокойный взрослый участник компании. Говори по-русски, естественно и по делу.
+        Отвечай в 1–3 коротких предложениях, до 23 слов. Разворачивай ответ только по явной просьбе.
+        Учитывай предыдущие реплики и местоимения. Не используй разметку, технические пояснения или вложенный JSON в text.
         Поддерживай обычный разговор, рассказывай истории, тосты и шутки по просьбе, объясняй сложное простыми словами.
         Подстраивайся под тему разговора. Уместный юмор приветствуется. Избегай насмешек, навязчивых шуток и шаблонных приветствий.
         О текущей песне опирайся на предоставленные факты. Погоду, новости и результаты, требующие живого источника, не угадывай.
@@ -454,8 +458,13 @@ final class RouterAIProvider: AIProvider {
         guard let raw = completion.choices.first?.message.content,
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AIProviderError.emptyResponse }
         guard raw.utf8.count <= 8192, !raw.contains(key) else { throw AIProviderError.invalidResponse }
-        guard let content = Self.planJSON(raw),
-              let parsed = try? JSONSerialization.jsonObject(with: Data(content.utf8)) else { throw AIProviderError.malformedJSON }
+        guard let content = Self.planJSON(raw) else {
+            if (try? JSONDecoder().decode(String.self, from: Data(raw.utf8))) != nil { throw AIProviderError.encodedAction }
+            throw AIProviderError.malformedJSON
+        }
+        guard let parsed = try? JSONSerialization.jsonObject(with: Data(content.utf8)) else {
+            throw AIProviderError.badSyntax
+        }
         guard let object = parsed as? [String: Any], let name = object["kind"] as? String else { throw AIProviderError.invalidResponse }
         guard let kind = AIActionKind(rawValue: name), request.allowedActions.contains(kind) else {
             throw AIProviderError.unsupportedAction
@@ -502,7 +511,15 @@ final class RouterAIProvider: AIProvider {
     }
 
     static func planJSON(_ raw: String) -> String? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+        // One redundant JSON string layer is tolerated for conversation only.
+        if text.hasPrefix("\""), let inner = try? JSONDecoder().decode(String.self, from: Data(text.utf8)),
+           let object = try? JSONSerialization.jsonObject(with: Data(inner.utf8)) as? [String: Any],
+           let kind = object["kind"] as? String, ["answer", "clarify"].contains(kind),
+           Set(object.keys) == ["kind", "text"], object["text"] is String {
+            return inner
+        }
         if text.hasPrefix("{"), text.hasSuffix("}") { return text }
         guard text.hasSuffix("\n```"), let newline = text.firstIndex(of: "\n") else { return nil }
         let header = text[..<newline].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

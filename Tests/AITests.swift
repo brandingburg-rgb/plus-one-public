@@ -56,6 +56,8 @@ final class LiveProviderTests: XCTestCase {
             (401, "unused", "stop", .authorization),
             (429, "unused", "stop", .rateLimited(retryAfter: nil)),
             (200, "{oops", "stop", .malformedJSON),
+            (200, "{oops}", "stop", .badSyntax),
+            (200, "\"{}\"", "stop", .encodedAction),
             (200, "   ", "stop", .emptyResponse),
             (200, "{oops", "length", .truncatedResponse),
             (200, #"{"kind":"answer"}"#, "stop", .invalidResponse),

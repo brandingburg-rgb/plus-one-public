@@ -115,6 +115,13 @@ struct PartyCard: Equatable {
     }
 }
 
+enum QuizLevel {
+    static func target(visible: Bool, quiz: Bool, playing: Bool, results: Bool, speaking: Bool) -> Int? {
+        guard visible && quiz && (playing || results) else { return nil }
+        return speaking ? 10 : 15
+    }
+}
+
 struct EntertainmentEngine {
     struct Question: Hashable {
         let session: UUID

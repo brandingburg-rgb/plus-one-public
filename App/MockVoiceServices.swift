@@ -10,6 +10,7 @@ import Foundation
 @MainActor
 final class MockSpeechRecognitionService: SpeechRecognizing {
     var wakeError: SpeechRecognitionError?
+    private(set) var wakeFailure: (() -> Void)?
     private(set) var wakeRunning = false
     private var wakeResult: ((WakeSegment) -> Void)?
 
@@ -17,11 +18,13 @@ final class MockSpeechRecognitionService: SpeechRecognizing {
                    failure: @escaping () -> Void) async throws {
         if let wakeError { throw wakeError }
         guard !isRunning else { throw SpeechRecognitionError.audioEngine }
+        wakeFailure = failure
         wakeRunning = true
         wakeResult = result
     }
 
     func stopWake() {
+        wakeFailure = nil
         wakeRunning = false
         wakeResult = nil
     }

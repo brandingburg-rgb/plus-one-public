@@ -211,6 +211,7 @@ enum VoiceIntentParser {
             return .playMusic
         }
 
+        if ["продолжи подборку", "продолжай подборку", "продолжи предыдущую подборку"].contains(text) { return .playMusic }
         if hasAny(resumeMarkers) {
             return .resume
         }
@@ -233,7 +234,7 @@ enum VoiceIntentParser {
             if remainder.isEmpty { return .playMusic }
             // Guard against the verb having swallowed a control phrase.
             if hasAny(pauseMarkers) { return .pause }
-            return .playQuery(remainder)
+            return .playQuery(catalogQuery(remainder))
         }
 
         return .unknown
@@ -278,15 +279,35 @@ enum VoiceIntentParser {
         return .choices(Array(matches.prefix(3)))
     }
 
+    static func catalogQuery(_ raw: String) -> String {
+        let text = normalize(raw)
+        let aliases = ["эминема": "eminem", "эминем": "eminem", "эминэма": "eminem",
+                       "эминэм": "eminem", "рианну": "rihanna", "рианна": "rihanna",
+                       "имэджин дрэгонс": "imagine dragons", "имеджин драгонс": "imagine dragons",
+                       "майкла джексона": "michael jackson", "майкл джексон": "michael jackson"]
+        for prefix in ["альбом ", "песни ", "треки ", "исполнителя "] where text.hasPrefix(prefix) {
+            let artist = String(text.dropFirst(prefix.count))
+            return (prefix == "альбом " ? prefix : "") + (aliases[artist] ?? artist)
+        }
+        return aliases[text] ?? text
+    }
+
     static func voicedCatalogMatch(query: String, in items: [CatalogTrack]) -> VoiceCatalogResolution {
-        let value = normalize(query)
+        let value = catalogQuery(query)
+        if value.hasPrefix("альбом ") {
+            let target = String(value.dropFirst("альбом ".count))
+            let matches = items.filter { $0.matchesArtist(target) && $0.reference != nil && $0.automaticContent.kind.isAllowed }
+            return matches.isEmpty ? .notFound : .albumOptions(matches)
+        }
         var variants = [value]
         if !value.contains(" "), value.count >= 4 {
             if value.hasSuffix("у") { variants.append(String(value.dropLast()) + "а") }
             if value.hasSuffix("ю") { variants.append(String(value.dropLast()) + "я") }
         }
         let artistTracks = items.filter { item in variants.contains { item.matchesArtist($0) } }
-        if (Set(artistTracks.map(\.trackID)).count >= 2 || (variants.count > 1 && !artistTracks.isEmpty)),
+        let knownArtist = ["eminem", "rihanna", "imagine dragons", "michael jackson"].contains(value)
+        if knownArtist && artistTracks.isEmpty { return .notFound }
+        if (Set(artistTracks.map(\.trackID)).count >= 2 || ((variants.count > 1 || knownArtist) && !artistTracks.isEmpty)),
            let first = artistTracks.first,
            let label = first.creditedArtists.first(where: { variants.contains(normalize($0)) }) {
             return .artistSelection(label.trimmingCharacters(in: .whitespaces), artistTracks)
@@ -326,6 +347,7 @@ enum VoiceCatalogResolution: Equatable {
     case ambiguous
     case choices([CatalogTrack])
     case artistSelection(String, [CatalogTrack])
+    case albumOptions([CatalogTrack])
     case notFound
     case failed
 }

@@ -82,6 +82,9 @@ enum IntentRouter {
         // A wish/mood phrase needs the model even when the local parser matched
         // a generic control verb (e.g. "поставь музыку под настроение"). A
         // negated wish is not a wish, so it is excluded here.
+        if ["продолжи подборку", "продолжай подборку", "продолжи предыдущую подборку"].contains(text) {
+            return .local(.playMusic)
+        }
         if looksLikeWish(text), !VoiceIntentParser.isNegated(text) {
             return .model(.musicWish)
         }
@@ -98,7 +101,9 @@ enum IntentRouter {
             // A named request still runs the real catalog search first; only a
             // mood/wish is handed to the model.
             if looksLikeWish(query) { return .model(.musicWish) }
-            if ["альбом ", "песни ", "треки ", "исполнителя ", "песни группы "].contains(where: query.hasPrefix) {
+            if query.hasPrefix("альбом ") && distinctControlCount(text) <= 1 { return .local(intent) }
+            if ["рок", "джаз", "рэп", "поп", "метал", "блюз", "спокойное", "веселое"].contains(query) { return .model(.musicWish) }
+            if ["песни ", "треки ", "исполнителя ", "песни группы "].contains(where: query.hasPrefix) {
                 return .model(.musicWish)
             }
             if text.range(of: #"\b(?:песню|трек|саундтрек)\b.*\bиз\s+(?:фильма|сериала|игры|восьмой мили)"#,

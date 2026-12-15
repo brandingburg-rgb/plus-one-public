@@ -138,6 +138,15 @@ final class VoiceCoordinatorTests: XCTestCase {
     final class Router: VoiceCommandRouting {
         var commands: [MusicCommand] = []
         var resolution: VoiceCatalogResolution = .notFound
+        var installed: [CatalogTrack] = []
+        func installArtistSelection(_ label: String, tracks: [CatalogTrack]) -> Int {
+            installed = tracks
+            return tracks.count
+        }
+        func installAlbum(_ tracks: [CatalogTrack]) -> Int {
+            installed = tracks
+            return tracks.count
+        }
         var statusResult: MusicCommandResult = .status(track: nil, playing: false, queue: [])
         var duckLabel = "paused"
         var duckEnds: [Bool] = []
@@ -213,6 +222,149 @@ final class VoiceCoordinatorTests: XCTestCase {
 
     private func count(_ commands: [MusicCommand], _ match: (MusicCommand) -> Bool) -> Int {
         commands.filter(match).count
+    }
+
+    func testTwentyConsecutiveWakeSpeechAndRearmCycles() async {
+        let system = makeSystem(phrases: [""])
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        for cycle in 1...20 {
+            await waitUntil({ system.speech.wakeRunning }, timeout: 400)
+            XCTAssertTrue(system.speech.wakeRunning)
+            system.speech.emitWake("Плюсик, привет", final: true)
+            await waitUntil { system.coordinator.state == .speaking }
+            XCTAssertFalse(system.speech.wakeRunning)
+            XCTAssertEqual(system.synthesis.spoken.count, cycle)
+            system.synthesis.finishNow()
+            XCTAssertEqual(system.coordinator.state, .idle)
+        }
+        await waitUntil { system.speech.wakeRunning }
+        XCTAssertTrue(system.speech.wakeRunning)
+        XCTAssertEqual(system.router.duckFinishes.count, 20)
+    }
+
+    func testDeadStreamRecoveryIsBoundedAndRejectsLateFailure() async throws {
+        var sample = InputPulse.Reading()
+        XCTAssertFalse(sample.stalled(since: 5, now: 7.9))
+        XCTAssertTrue(sample.stalled(since: 5, now: 8))
+        sample.lastUptime = 7
+        sample.meanDB = -95
+        XCTAssertFalse(sample.stalled(since: 5, now: 8))
+        let system = makeSystem(phrases: [""])
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        await waitUntil { system.speech.wakeRunning }
+        let old = try XCTUnwrap(system.speech.wakeFailure)
+        old()
+        await waitUntil { system.speech.wakeRunning }
+        old()
+        XCTAssertTrue(system.speech.wakeRunning)
+        system.speech.wakeFailure?()
+        await waitUntil { system.speech.wakeRunning }
+        system.speech.wakeFailure?()
+        XCTAssertEqual(system.coordinator.partyCapture, .failed)
+        XCTAssertEqual(system.coordinator.healthSnapshot.streamRestarts, 2)
+        XCTAssertFalse(system.speech.wakeRunning)
+    }
+
+    func testBargeButtonAndMalformedTurnKeepLastConfirmedExchange() async throws {
+        struct Keys: AIKeyStorage {
+            func read() throws -> String? { "fixture-only" }
+            func replace(_ key: String) throws {}
+            func remove() throws {}
+        }
+        let suite = "test.voice." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var messages: [[[String: String]]] = []
+        let settings = AISettings(keys: Keys(), defaults: defaults, transport: { request in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            messages.append(try XCTUnwrap(json["messages"] as? [[String: String]]))
+            let answer = messages.count == 2 ? "{oops" : #"{"kind":"answer","text":"BMW выпускает автомобили."}"#
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": answer]]]])
+            return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)))
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        let questions = ["Расскажи про BMW", "А какая у них самая быстрая машина?", "А сколько она стоит?", "А что лучше, она или Mercedes?"]
+        let system = makeSystem(phrases: questions)
+        system.coordinator.attachAI(settings)
+        system.coordinator.start()
+        for i in questions.indices {
+            if i > 0 { XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp(questions[i])) }
+            await waitUntil { system.coordinator.isCapturing }
+            system.speech.deliverFinal()
+            await waitUntil { system.coordinator.state == .speaking }
+            XCTAssertEqual(system.coordinator.state, .speaking)
+            if i == 0 {
+                system.coordinator.toggle()
+                XCTAssertFalse(system.synthesis.isSpeaking)
+            } else {
+                if i == 1 { XCTAssertEqual(system.synthesis.spoken.last, SpokenReply.retry) }
+                system.synthesis.finishNow()
+                if i < 3 { system.coordinator.start() }
+            }
+        }
+        XCTAssertEqual(messages.count, 4)
+        let last = try XCTUnwrap(messages.last)
+        XCTAssertTrue(last.contains { $0["content"] == questions[0] })
+        XCTAssertTrue(last.contains { $0["content"] == "BMW выпускает автомобили." })
+        XCTAssertFalse(last.contains { $0["content"] == SpokenReply.retry || $0["content"] == questions[1] })
+        XCTAssertEqual(system.coordinator.healthSnapshot.modelIssue, .modelMalformed)
+        XCTAssertTrue(system.router.commands.isEmpty)
+    }
+
+    func testSpokenTextAndStrictDoubleEncoding() throws {
+        XCTAssertEqual(SpokenReply.clean(#"**BMW** «M3»\nстоит 2,5 млн. \"Lose Yourself\"!"#), "BMW M3 стоит 2,5 млн. Lose Yourself!")
+        XCTAssertEqual(SpokenReply.clean("Один. Два. Три. Четыре.", brief: true), "Один. Два. Три.")
+        XCTAssertEqual(SpokenReply.clean("Цена 3.5 млн. Это BMW."), "Цена 3.5 млн. Это BMW.")
+        let action = #"{"kind":"playQuery","query":"X"}"#
+        let answer = #"{"kind":"answer","text":"Реплика"}"#
+        XCTAssertEqual(SpokenReply.clean(action), SpokenReply.retry)
+        XCTAssertNil(RouterAIProvider.planJSON(String(decoding: try JSONEncoder().encode(action), as: UTF8.self)))
+        XCTAssertEqual(RouterAIProvider.planJSON(String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)), answer)
+    }
+
+    func testArtistSelectionAndAlbumChoiceDispatchOnlyConfirmedRows() async {
+        let a = CatalogTrack(albumID: 1, trackID: 2, title: "A", artist: "Eminem")
+        let b = CatalogTrack(albumID: 3, trackID: 4, title: "B", artist: "Eminem")
+        let artist = makeSystem(phrases: ["Включи Эминема"])
+        artist.router.resolution = .artistSelection("Eminem", [a,b])
+        artist.coordinator.start()
+        await waitUntil { artist.coordinator.isCapturing }
+        artist.speech.deliverFinal()
+        await waitUntil { artist.coordinator.state == .speaking }
+        XCTAssertEqual(artist.router.installed, [a,b])
+        XCTAssertTrue(artist.router.commands.contains { if case .startFlow = $0 { return true }; return false })
+        artist.synthesis.finishNow()
+        let album = makeSystem(phrases: ["Включи альбом Эминема", "второй"])
+        album.router.resolution = .albumOptions([a,b])
+        album.coordinator.start()
+        await waitUntil { album.coordinator.isCapturing }
+        album.speech.deliverFinal()
+        XCTAssertTrue(album.router.commands.isEmpty)
+        XCTAssertTrue(album.coordinator.answer.contains("альбома"))
+        album.synthesis.finishNow()
+        await waitUntil { album.coordinator.isCapturing }
+        album.speech.deliverFinal()
+        await waitUntil { album.coordinator.state == .speaking }
+        XCTAssertEqual(album.router.installed, [b])
+        XCTAssertTrue(album.router.commands.contains { if case .startFlow = $0 { return true }; return false })
+        album.synthesis.finishNow()
+    }
+
+    func testArtistAndAlbumRequireCatalogCredits() {
+        let row = CatalogTrack(albumID: 1, trackID: 2, title: "Synthetic", artist: "Eminem")
+        let wrong = CatalogTrack(albumID: 3, trackID: 4, title: "Eminem", artist: "Other")
+        XCTAssertEqual(IntentRouter.route("Включи Эминема"), .local(.playQuery("eminem")))
+        XCTAssertEqual(IntentRouter.route("Включи альбом Эминема"), .local(.playQuery("альбом eminem")))
+        XCTAssertEqual(VoiceIntentParser.voicedCatalogMatch(query: "Эминема", in: [wrong, row]), .artistSelection("Eminem", [row]))
+        XCTAssertEqual(VoiceIntentParser.voicedCatalogMatch(query: "альбом Эминема", in: [wrong, row]), .albumOptions([row]))
+        XCTAssertEqual(VoiceIntentParser.voicedCatalogMatch(query: "альбом Эминема", in: [wrong]), .notFound)
+        XCTAssertEqual(VoiceIntentParser.voicedCatalogMatch(query: "Эминема", in: [wrong]), .notFound)
+        XCTAssertEqual(IntentRouter.route("Включи джаз"), .model(.musicWish))
+        XCTAssertEqual(IntentRouter.route("Продолжи подборку"), .local(.playMusic))
     }
 
     func testPauseCommandRunsExactlyOnceAndRestoresTheSession() async {

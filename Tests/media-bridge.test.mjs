@@ -451,3 +451,27 @@ test('missing levels stay unknown, changing elements changes identity', () => {
     send('playing', new MediaElement());
     assert.notEqual(first.mediaIdentity, run('inspect').mediaIdentity);
 });
+test('quiz leases switch absolute levels, including across tracks and interruption', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const a = Object.assign(new MediaElement(), { volume: 1, paused: false });
+    const b = Object.assign(new MediaElement(), { volume: 0.8, paused: false });
+    send('playing', a);
+    for (const [id, percent] of [[1,15],[2,10],[3,15],[4,10]]) {
+        run('duck-begin', [id, percent]);
+        elapse(350);
+        assert.ok(Math.abs(a.volume - percent / 100) < 1e-5);
+        assert.equal(run('duck-report', id).factor, percent / 100);
+    }
+    send('playing', b);
+    assert.equal(a.volume, 1);
+    assert.ok(Math.abs(b.volume - 0.08) < 1e-5);
+    run('duck-begin', [5,15]);
+    assert.equal(run('duck-end',4).status,'stale');
+    elapse(350);
+    assert.ok(Math.abs(b.volume - 0.12) < 1e-5);
+    b.paused = true;
+    run('duck-end',5);
+    elapse(550);
+    assert.ok(Math.abs(b.volume - 0.8) < 1e-5);
+    assert.equal(b.paused,true);
+});
