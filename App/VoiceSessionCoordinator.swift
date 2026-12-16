@@ -495,8 +495,18 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var gameListening = false
     var waitingForGameAnswer: Bool { gameListening && isCapturing }
     /// Whether the owner switched on the proactive host. Off by default, so an
-    /// ordinary evening never speaks unprompted.
-    var hostEnabled = false
+    /// ordinary evening never speaks unprompted. Switching it off drops any
+    /// waiting moment immediately.
+    var hostEnabled = false {
+        didSet {
+            guard !hostEnabled else { return }
+            hostTimer?.cancel()
+            hostPending = nil
+        }
+    }
+    /// How long the host waits for a quiet pause before it may speak. Bounded
+    /// and configurable so tests need not wait out the real delay.
+    var hostPauseSeconds: Double = 12
     /// Best-effort check for an active party game, injected by the UI layer.
     var isGameActive: (() -> Bool)?
     /// Opens the quiz for an accepted game offer; injected by the UI layer.
@@ -505,6 +515,10 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var hostOffered = false
     private var hostDeclined = false
     private var hostPending: HostOffer?
+    /// A one-shot wait for a quiet pause after an answered turn. The host
+    /// speaks only when this fires and no new turn began meanwhile, so an
+    /// ordinary conversation is never interrupted.
+    private var hostTimer: Task<Void, Never>?
     private var aiSettings: AISettings?
     private var aiHost: AIHost?
     private var cloudTurn: UUID?
@@ -659,6 +673,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         evening = EveningContext()
         hostOffered = false
         hostDeclined = false
+        hostTimer?.cancel()
     }
 
     private func expireConversationAfterIdle() {
@@ -800,6 +815,19 @@ final class VoiceSessionCoordinator: ObservableObject {
             self.hostPending = nil
             // The pause after an unanswered answer is the natural moment for
             // the host's one optional suggestion.
+            self.offerHostMoment()
+        }
+    }
+
+    /// Arms the single bounded wait for a quiet pause. Called when an answered
+    /// turn ends; cancelled by any new turn. When it fires in silence the host
+    /// may make its one optional suggestion. No polling and no model request.
+    private func armHostMoment() {
+        hostTimer?.cancel()
+        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy else { return }
+        hostTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(self?.hostPauseSeconds ?? 12))
+            guard !Task.isCancelled, let self, !self.state.isBusy else { return }
             self.offerHostMoment()
         }
     }
@@ -1085,6 +1113,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     func start() {
         guard !state.isBusy else { return }
+        hostTimer?.cancel()
         suspendWake()
         let now = ProcessInfo.processInfo.systemUptime
         renewConversation(now: now)
@@ -1352,6 +1381,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         commandTask?.cancel()
         aiHost?.cancel()
         cloudTurn = nil
+        hostTimer?.cancel()
         if state == .speaking {
             wakeNotBefore = ProcessInfo.processInfo.systemUptime + 0.4
             measureSpeech()
@@ -1907,6 +1937,9 @@ final class VoiceSessionCoordinator: ObservableObject {
         } else if !suppressHistory && conversation.isEmpty && pendingCatalogChoice == nil {
             clearConversation()
         }
+        // Without the always-on microphone there is no follow-up window, so the
+        // host arms its own one-shot pause instead.
+        if !partyEnabled { armHostMoment() }
         scheduleWake()
     }
 

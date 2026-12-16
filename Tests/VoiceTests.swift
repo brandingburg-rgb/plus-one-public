@@ -798,20 +798,18 @@ final class VoiceCoordinatorTests: XCTestCase {
         let system = makeSystem(phrases: ["привет", "давай", "нет"])
         system.coordinator.setParty(enabled: false, foreground: true, module: .none)
         system.coordinator.hostEnabled = true
+        system.coordinator.hostPauseSeconds = 0.15
         system.coordinator.isGameActive = { false }
         system.coordinator.hostOpenGame = { nil }
 
-        // One ordinary local turn, then the evening goes quiet.
+        // One ordinary local turn. When it ends, the host arms its own pause and
+        // then speaks by itself — no polling, no model request.
         system.coordinator.start()
         await waitUntil { system.coordinator.isCapturing }
         system.speech.deliverFinal()
         await waitUntil { system.coordinator.state == .speaking }
         system.synthesis.finishNow()
-        await waitUntil { !system.coordinator.state.isBusy }
-
-        // The quiet moment: exactly one local suggestion.
-        system.coordinator.offerHostMoment()
-        await waitUntil { system.coordinator.state == .speaking }
+        await waitUntil({ system.coordinator.state == .speaking }, timeout: 400)
         XCTAssertEqual(system.synthesis.spoken.last?.contains("шутк"), true)
         let afterOffer = system.synthesis.spoken.count
         system.coordinator.offerHostMoment()
@@ -834,15 +832,14 @@ final class VoiceCoordinatorTests: XCTestCase {
         let system = makeSystem(phrases: ["привет", "нет"])
         system.coordinator.setParty(enabled: false, foreground: true, module: .none)
         system.coordinator.hostEnabled = true
+        system.coordinator.hostPauseSeconds = 0.15
         system.coordinator.isGameActive = { false }
         system.coordinator.start()
         await waitUntil { system.coordinator.isCapturing }
         system.speech.deliverFinal()
         await waitUntil { system.coordinator.state == .speaking }
         system.synthesis.finishNow()
-        await waitUntil { !system.coordinator.state.isBusy }
-        system.coordinator.offerHostMoment()
-        await waitUntil { system.coordinator.state == .speaking }
+        await waitUntil({ system.coordinator.state == .speaking }, timeout: 400)
         system.synthesis.finishNow()
         await waitUntil { !system.coordinator.state.isBusy }
         system.coordinator.start()
@@ -931,10 +928,86 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(system.router.duckFinishes.count, 2)
     }
 
+    func testFreeFormQuizOpeningsReachSetupLocallyEvenWithAModelAttached() async throws {
+        struct QuizKey: AIKeyStorage {
+            func read() throws -> String? { "fixture-only" }
+            func replace(_ key: String) throws {}
+            func remove() throws {}
+        }
+        var requests = 0
+        let suite = "test.voice.quiz." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AISettings(keys: QuizKey(), defaults: defaults, transport: { request in
+            requests += 1
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": #"{"kind":"answer","text":"ответ"}"#]]]])
+            return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)))
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        // The exact free-form openings from the task must open quiz setup locally.
+        for phrase in ["Давай сыграем в викторину", "Хочу поиграть в викторину", "Открой викторину"] {
+            let system = makeSystem(phrases: [phrase])
+            system.coordinator.attachAI(settings)
+            // Mirror the production handler: open setup, never start the game.
+            system.coordinator.entertainmentCommand = { text, _ in
+                guard EntertainmentEngine.requestedGame(VoiceIntentParser.normalize(text)) == .quiz else { return nil }
+                return "Открываю викторину. Нажми Начать игру."
+            }
+            system.coordinator.start()
+            await waitUntil { system.coordinator.isCapturing }
+            system.speech.deliverFinal()
+            await waitUntil { system.coordinator.state == .speaking }
+            XCTAssertEqual(system.coordinator.answer, "Открываю викторину. Нажми Начать игру.", phrase)
+            XCTAssertTrue(system.router.commands.isEmpty, phrase)
+            system.synthesis.finishNow()
+        }
+        XCTAssertEqual(requests, 0, "a free-form quiz opening must never call the model")
+    }
+
+    func testAmbiguousRequestOpensOneClarifyingQuestionThroughTheModel() async throws {
+        struct ClarifyKey: AIKeyStorage {
+            func read() throws -> String? { "fixture-only" }
+            func replace(_ key: String) throws {}
+            func remove() throws {}
+        }
+        var messages: [[[String: String]]] = []
+        let suite = "test.voice.clarify." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AISettings(keys: ClarifyKey(), defaults: defaults, transport: { request in
+            let body = try XCTUnwrap(request.httpBody)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            messages.append(try XCTUnwrap(json["messages"] as? [[String: String]]))
+            let outcome = #"{"kind":"clarify","text":"Уточни, какую песню включить?"}"#
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": outcome]]]])
+            return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)))
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        // A phrase mixing two distinct commands is the ambiguous case: the
+        // router hands it to the model, which must ask one question, not act.
+        XCTAssertEqual(IntentRouter.route("Включи музыку и поставь на паузу"), .model(.unclearIntent))
+        let system = makeSystem(phrases: ["Включи музыку и поставь на паузу"])
+        system.coordinator.attachAI(settings)
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        // Exactly one short clarifying question, and no action taken.
+        XCTAssertEqual(system.coordinator.answer, "Уточни, какую песню включить?")
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.synthesis.finishNow()
+    }
+
     func testFollowUpAcceptsShortContextAndRejectsUnaddressedConversation() {
         XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("А ещё?"))
         XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("Почему?"))
         XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("Да", expectsShortReply: true))
+        // The exact follow-ups from the task keep the BMW topic.
+        XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("А какая у них самая быстрая?"))
+        XCTAssertTrue(VoiceSessionCoordinator.isAddressedFollowUp("А кто у неё конкуренты?"))
         XCTAssertFalse(VoiceSessionCoordinator.isAddressedFollowUp("Да"))
         XCTAssertFalse(VoiceSessionCoordinator.isAddressedFollowUp("Мы обсуждали, какая песня играет"))
         XCTAssertFalse(VoiceSessionCoordinator.isAddressedFollowUp("Он сказал «следующая песня»"))
