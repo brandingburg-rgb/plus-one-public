@@ -7,7 +7,8 @@ final class EntertainmentTests: XCTestCase {
         var engine = EntertainmentEngine()
         engine.setupGame = .charades
         for command in ["давай сыграем в викторину", "давай сыграем викторину", "давай викторину",
-                        "хочу сыграть в викторину", "открой викторину", "запусти викторину"] {
+                        "хочу сыграть в викторину", "хочу поиграть в викторину", "открой викторину",
+                        "запусти викторину"] {
             XCTAssertEqual(EntertainmentEngine.requestedGame(command), .quiz)
             _ = engine.openQuizSetup()
             XCTAssertEqual(engine.phase, .setup)
@@ -29,11 +30,11 @@ final class EntertainmentTests: XCTestCase {
         XCTAssertEqual(level(false), 100)
         game.start(.quiz, category: 8, people: 2, length: 5, shuffled: false)
         for _ in 0..<5 {
-            XCTAssertEqual(level(false), 15)
+            XCTAssertEqual(level(false), 10)
             XCTAssertEqual(level(true), 10)
             let correct = try XCTUnwrap(game.card?.correct)
             game.answer(correct)
-            XCTAssertEqual(level(false), 15)
+            XCTAssertEqual(level(false), 10)
             game.advance()
         }
         XCTAssertEqual(game.phase, .finished)
@@ -186,6 +187,40 @@ final class EntertainmentTests: XCTestCase {
         specific.useOnlyArtist("Гость")
         XCTAssertEqual(specific.next()?.text, "Гость")
         XCTAssertFalse(specific.hasWork)
+    }
+
+    func testHostSuggestsOnceFromTheEveningAndStopsAfterRefusal() {
+        var evening = EveningContext()
+        XCTAssertNil(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false))
+        evening.record(person: "Расскажи про BMW")
+        evening.record(person: "А какая у них самая быстрая?")
+        evening.gameActive = false
+        let car = ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false)
+        XCTAssertEqual(car?.kind, .game)
+        XCTAssertEqual(car?.line.contains("автомобильную викторину"), true)
+        XCTAssertNil(ProactiveHost.offer(for: evening, alreadyOffered: true, declined: false))
+        XCTAssertNil(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: true))
+        evening.gameActive = true
+        XCTAssertNil(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false))
+        evening.gameActive = false
+        evening.personTurns = []
+        evening.musicPlaying = true
+        XCTAssertEqual(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false)?.kind, .toast)
+        evening.musicPlaying = false
+        XCTAssertEqual(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false)?.kind, .joke)
+    }
+
+    func testHostEveningContextStaysBoundedAndClassifiesReplies() {
+        var evening = EveningContext()
+        for index in 0..<20 { evening.record(person: "фраза \(index)") }
+        XCTAssertEqual(evening.personTurns.count, evening.limit)
+        XCTAssertEqual(evening.personTurns.last, "фраза 19")
+        evening.record(person: "   ")
+        XCTAssertEqual(evening.personTurns.count, evening.limit)
+        XCTAssertEqual(ProactiveHost.answer(to: "нет"), .decline)
+        XCTAssertEqual(ProactiveHost.answer(to: "давай"), .accept)
+        XCTAssertEqual(ProactiveHost.answer(to: "расскажи шутку"), .accept)
+        XCTAssertEqual(ProactiveHost.answer(to: "поставь музыку"), .dismiss)
     }
 
     func testBackupStrictSchemaAndAppFolderBoundary() async throws {

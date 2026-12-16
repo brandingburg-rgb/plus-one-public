@@ -494,6 +494,17 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var gameReadback = false
     private var gameListening = false
     var waitingForGameAnswer: Bool { gameListening && isCapturing }
+    /// Whether the owner switched on the proactive host. Off by default, so an
+    /// ordinary evening never speaks unprompted.
+    var hostEnabled = false
+    /// Best-effort check for an active party game, injected by the UI layer.
+    var isGameActive: (() -> Bool)?
+    /// Opens the quiz for an accepted game offer; injected by the UI layer.
+    var hostOpenGame: (() -> String?)?
+    private var evening = EveningContext()
+    private var hostOffered = false
+    private var hostDeclined = false
+    private var hostPending: HostOffer?
     private var aiSettings: AISettings?
     private var aiHost: AIHost?
     private var cloudTurn: UUID?
@@ -599,6 +610,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard changed else { return }
         if !enabled || !foreground {
             clearConversation()
+            forgetEvening()
             suspendWake()
             if state.isBusy, wasEnabled {
                 endTurn(reason: enabled ? "app-inactive" : "party-disabled", allowResume: !enabled)
@@ -626,12 +638,27 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     private func renewConversation(now: Double) {
-        if now >= conversationDeadline { clearConversation() }
+        if now >= conversationDeadline {
+            clearConversation()
+            // A lapsed window is the end of an evening: forget the evening's
+            // topics and let the host offer again next time.
+            forgetEvening()
+        }
         if now >= modelDeadline {
             modelDeadline = now + 120
             modelRequests = 0
         }
         conversationDeadline = now + 120
+    }
+
+    /// The evening lasts as long as the conversation window. Forgetting it here
+    /// is what keeps the context bounded to "this evening" and lets the host
+    /// offer once more the next time the person comes back. A still-pending
+    /// invitation is kept: it is answered, or lapses on its own deadline.
+    private func forgetEvening() {
+        evening = EveningContext()
+        hostOffered = false
+        hostDeclined = false
     }
 
     private func expireConversationAfterIdle() {
@@ -738,7 +765,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return false }
         if LegacyMusicGain.requestsSystemVolume(phrase) { return true }
         if ["а еще", "а еще один", "почему", "нет другую", "нет не эту", "давай русскую", "давай другой",
-            "повтори правила", "следующий вопрос", "пропусти вопрос", "заверши игру",
+            "повтори правила", "повтори вопрос", "повтори последний вопрос",
+            "следующий вопрос", "пропусти вопрос", "заверши игру",
             "что нибудь повеселее", "расскажи еще", "а теперь музыку"].contains(value) { return true }
         if expectsShortReply && ["да", "нет", "первую", "вторую"].contains(value) { return true }
         let local = VoiceIntentParser.parse(phrase)
@@ -768,6 +796,40 @@ final class VoiceSessionCoordinator: ObservableObject {
             self.followUp.cancel()
             self.expectsShortReply = false
             self.partyCapture = .wakeReady
+            // An unanswered suggestion simply lapses.
+            self.hostPending = nil
+            // The pause after an unanswered answer is the natural moment for
+            // the host's one optional suggestion.
+            self.offerHostMoment()
+        }
+    }
+
+    /// One local, bounded suggestion in a quiet moment. Off unless the owner
+    /// switched the host on; never fires twice an evening, never during a game,
+    /// and never after the person waved it away. It speaks through the normal
+    /// synthesis path and asks nothing of the model. Internal so tests can drive
+    /// the moment without waiting for a real silence.
+    func offerHostMoment() {
+        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy else { return }
+        guard isGameActive?() != true else { return }
+        var context = evening
+        context.musicPlaying = router?.observePlayback()?.playing ?? false
+        guard let offer = ProactiveHost.offer(for: context,
+                                              alreadyOffered: hostOffered,
+                                              declined: hostDeclined) else { return }
+        hostOffered = true
+        hostPending = offer
+        suspendWake()
+        let id = beginTurn()
+        expectsShortReply = true
+        continueAfterAnswer = partyEnabled
+        state = .thinking
+        note("host-offer-\(offer.kind.rawValue)")
+        commandTask = Task { [weak self] in
+            guard let self, self.sessionID == id, !Task.isCancelled else { return }
+            await self.quietMusic()
+            guard self.sessionID == id, !Task.isCancelled else { return }
+            self.speak(offer.line)
         }
     }
 
@@ -1369,6 +1431,30 @@ final class VoiceSessionCoordinator: ObservableObject {
     private func processPhrase(_ text: String) {
         mark("routingStartedMs")
         detailed = ["подробно", "подробнее", "развернуто"].contains { VoiceIntentParser.normalize(text).contains($0) }
+        evening.record(person: text)
+        if let offer = hostPending {
+            let normalized = VoiceIntentParser.normalize(text)
+            switch ProactiveHost.answer(to: normalized) {
+            case .decline:
+                hostDeclined = true
+                hostPending = nil
+                note("host-offer-declined")
+                speak("Хорошо, больше не предлагаю.")
+                return
+            case .accept:
+                hostPending = nil
+                note("host-offer-accepted")
+                if offer.kind == .game, let reply = hostOpenGame?() {
+                    speak(reply)
+                } else {
+                    speak(offer.onAccept)
+                }
+                return
+            case .dismiss:
+                // The offer lapses, but the evening continues.
+                hostPending = nil
+            }
+        }
         if gameListening, EntertainmentEngine.requestedGame(VoiceIntentParser.normalize(text)) == .quiz {
             gameListening = false
         }

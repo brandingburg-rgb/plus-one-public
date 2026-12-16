@@ -5414,6 +5414,7 @@ struct ContentView: View, MusicCommandHandling {
     @AppStorage(SpeechSynthesisService.voiceKey) private var selectedVoice = ""
     @AppStorage(SpeechSynthesisService.rateKey) private var speechRate = 1.0
     @AppStorage(SpeechSynthesisService.pitchKey) private var speechPitch = 1.0
+    @AppStorage("plusone.host.proactive") private var hostProactive = false
     @State private var showPartyConsent = false
     @State private var showModelProbeConsent = false
     @State private var queueEndDecision = "—"
@@ -6025,6 +6026,14 @@ struct ContentView: View, MusicCommandHandling {
             self.endMusicDucking(turn, allowResume: allowResume, reason: reason, continuity: continuity)
         }
         voiceRouter.onObserve = { [self] in self.voicePlaybackEvidence }
+        voice.hostEnabled = hostProactive
+        voice.isGameActive = { [self] in
+            screen == .entertainment && (entertainment.phase == .playing || entertainment.phase == .finished)
+        }
+        voice.hostOpenGame = { [self] in
+            screen = .entertainment
+            return entertainment.openQuizSetup()
+        }
         voiceRouter.onOutcome = { [self] command, before in self.voiceCommandOutcome(command, before: before) }
         voice.attach(router: voiceRouter)
     }
@@ -6059,6 +6068,8 @@ struct ContentView: View, MusicCommandHandling {
         }
         switch command {
         case "повтори правила": return entertainment.game.rules
+        case "повтори вопрос", "повтори последний вопрос":
+            return entertainment.card?.spokenQuestion ?? "Вопросов больше нет."
         case "заверши игру", "закончи игру":
             entertainment.finish()
             return "Игра завершена."
@@ -7875,6 +7886,11 @@ struct ContentView: View, MusicCommandHandling {
                     ForEach([5, 10, 15, 20], id: \.self) { Text("\($0) сек.").tag($0) }
                 }
             }
+            Section("Ведущий вечера") {
+                Toggle("Плюсик может предложить тост, шутку или игру", isOn: $hostProactive)
+                Text("Иногда, в паузе после разговора, Плюсик один раз предложит тост, шутку или игру с учётом недавних обращений и того, что сейчас происходит. После отказа больше не предлагает до конца вечера. Фоновых запросов к модели нет.")
+                    .font(.footnote)
+            }
             Section("Русские голоса на iPad") {
                 Picker("Голос", selection: $selectedVoice) {
                     Text("Автоматически").tag("")
@@ -8568,6 +8584,9 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: followUpSeconds) { _, value in
             voice.followUpSeconds = [5, 10, 15, 20].contains(value) ? value : 10
+        }
+        .onChange(of: hostProactive, initial: true) { _, enabled in
+            voice.hostEnabled = enabled
         }
         .onChange(of: experimentalMusicDucking) { _, _ in
             if !experimentalMusicDucking {

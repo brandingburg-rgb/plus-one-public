@@ -116,9 +116,13 @@ struct PartyCard: Equatable {
 }
 
 enum QuizLevel {
+    /// An active quiz holds the music at one quiet level — 10% of the player's
+    /// own level — for the whole game: between questions, across a track change
+    /// and while the host speaks. The level is released only when the quiz is
+    /// left or finished.
     static func target(visible: Bool, quiz: Bool, playing: Bool, results: Bool, speaking: Bool) -> Int? {
         guard visible && quiz && (playing || results) else { return nil }
-        return speaking ? 10 : 15
+        return 10
     }
 }
 
@@ -231,7 +235,7 @@ struct EntertainmentEngine {
 
     static func requestedGame(_ phrase: String) -> PartyGame? {
         switch phrase {
-        case "давай сыграем в викторину", "давай сыграем викторину", "давай викторину", "хочу сыграть в викторину", "открой викторину", "начни викторину", "запусти викторину": return .quiz
+        case "давай сыграем в викторину", "давай сыграем викторину", "давай викторину", "хочу сыграть в викторину", "хочу поиграть в викторину", "открой викторину", "начни викторину", "запусти викторину": return .quiz
         case "начни крокодила", "запусти крокодила": return .charades
         case "начни вопросы компании", "запусти вопросы компании": return .conversation
         default: return nil

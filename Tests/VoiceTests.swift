@@ -793,6 +793,71 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(system.session.endReasons, ["music-stopped"])
     }
 
+    func testHostOffersOnceInAQuietMomentAndHonoursTheReply() async {
+        // No model is attached: the whole host path must be local.
+        let system = makeSystem(phrases: ["привет", "давай", "нет"])
+        system.coordinator.setParty(enabled: false, foreground: true, module: .none)
+        system.coordinator.hostEnabled = true
+        system.coordinator.isGameActive = { false }
+        system.coordinator.hostOpenGame = { nil }
+
+        // One ordinary local turn, then the evening goes quiet.
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        system.synthesis.finishNow()
+        await waitUntil { !system.coordinator.state.isBusy }
+
+        // The quiet moment: exactly one local suggestion.
+        system.coordinator.offerHostMoment()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.synthesis.spoken.last?.contains("шутк"), true)
+        let afterOffer = system.synthesis.spoken.count
+        system.coordinator.offerHostMoment()
+        XCTAssertEqual(system.synthesis.spoken.count, afterOffer)
+        system.synthesis.finishNow()
+        await waitUntil { !system.coordinator.state.isBusy }
+
+        // Accepting speaks the offer's own local line.
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.synthesis.spoken.last?.contains("тишина"), true)
+        system.synthesis.finishNow()
+        await waitUntil { !system.coordinator.state.isBusy }
+        system.coordinator.setParty(enabled: false, foreground: false, module: .none)
+    }
+
+    func testHostStopsOfferingAfterARefusal() async {
+        let system = makeSystem(phrases: ["привет", "нет"])
+        system.coordinator.setParty(enabled: false, foreground: true, module: .none)
+        system.coordinator.hostEnabled = true
+        system.coordinator.isGameActive = { false }
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        system.synthesis.finishNow()
+        await waitUntil { !system.coordinator.state.isBusy }
+        system.coordinator.offerHostMoment()
+        await waitUntil { system.coordinator.state == .speaking }
+        system.synthesis.finishNow()
+        await waitUntil { !system.coordinator.state.isBusy }
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.synthesis.spoken.last, "Хорошо, больше не предлагаю.")
+        system.synthesis.finishNow()
+        await waitUntil { !system.coordinator.state.isBusy }
+        let spoken = system.synthesis.spoken.count
+        system.coordinator.offerHostMoment()
+        XCTAssertEqual(system.synthesis.spoken.count, spoken)
+        system.coordinator.setParty(enabled: false, foreground: false, module: .none)
+    }
+
     func testPartyRequiresCaptureStartupAndIgnoresBackgroundAndPartialResults() async {
         let system = makeSystem(phrases: [""])
         system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
