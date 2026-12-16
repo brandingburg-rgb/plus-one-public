@@ -106,8 +106,12 @@ struct QueueNavigation {
     private(set) var history: [YandexTrackReference] = []
     private(set) var pending: YandexTrackReference?
     private var goingBack = false
+    private var explicitSelection = false
+    func shouldSeed(_ track: YandexTrackReference) -> Bool { explicitSelection && pending == track }
+    var awaitingSeed: Bool { explicitSelection && pending != nil }
 
-    mutating func request(_ track: YandexTrackReference, previous: Bool) {
+    mutating func request(_ track: YandexTrackReference, previous: Bool, explicit: Bool = false) {
+        explicitSelection = explicit
         pending = track
         goingBack = previous
     }
@@ -759,7 +763,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6.6 · поиск",
+            "+ONE v10.6.7 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -1564,6 +1568,11 @@ final class OneMusicLoginTest:
     @Published private(set) var observedPlayback: PlaybackObservation = .idle
     private var lastObservationAt: TimeInterval?
     private var observationRevision: Int?
+    var hasFreshMetadata: Bool {
+        guard observationRevision == revision, let lastObservationAt,
+              ProcessInfo.processInfo.systemUptime - lastObservationAt <= 2.5 else { return false }
+        return snapshot?.songKey != nil && ![.opening, .ended, .failed].contains(observedPlayback)
+    }
     var playbackObservation: PlaybackObservation {
         if let lastObservationAt, ProcessInfo.processInfo.systemUptime - lastObservationAt > 2.5 {
             return .uncertain
@@ -5417,6 +5426,9 @@ struct ContentView: View, MusicCommandHandling {
     @State private var themeRefill = ThemeRefill()
     @State private var themeTask: Task<Void, Never>?
     @State private var themeOwner = UUID()
+    @State private var artistStartPending = false
+    @State private var spokenCatalogRows: [CatalogTrack] = []
+    @State private var trackSeed: CatalogTrack?
     @State private var preparingSelection = false
     @State private var flowReason = "not-started"
     @State private var lastConfirmedStart = false
@@ -5661,7 +5673,7 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func discoverReserve() {
-        guard !preparingSelection else { return }
+        guard !queueNavigation.awaitingSeed, !preparingSelection else { return }
         if activeMusicTheme != nil {
             discoverThemeReserve()
             return
@@ -5674,10 +5686,13 @@ struct ContentView: View, MusicCommandHandling {
             exhaustFlow()
             return
         }
+        let owner = UUID()
+        themeOwner = owner
         let query = flow.nextQuery(favorites: preferences.favoriteArtists, history: playbackLog.recentArtists)
         flow.beginAttempt()
         flowReason = flow.intent?.rawValue ?? "refill"
         search.run(query, origin: .automatic, onResults: { items in
+            guard self.themeOwner == owner, !self.queueNavigation.awaitingSeed else { return }
             let added = self.buildReserve(from: items)
             self.recordFlowAttempt(query, detail: "excluded=\(items.count - added) accepted=\(added) \(self.reserveFilterSummary)")
             if added == 0 {
@@ -5690,6 +5705,7 @@ struct ContentView: View, MusicCommandHandling {
             self.finishFlowIfReady()
             if self.queueNavigation.pending == nil { self.refillIfNeeded() }
         }, onFailure: {
+            guard self.themeOwner == owner, !self.queueNavigation.awaitingSeed else { return }
             let report = self.search.automaticReport
             self.recordFlowAttempt(query, detail: "excluded=0")
             self.finishFlowAttempt(error: report.failure?.rawValue ?? report.stage)
@@ -5743,6 +5759,7 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func cancelFlowSearch() {
+        themeOwner = UUID()
         if themeTask != nil {
             themeTask?.cancel()
             themeTask = nil
@@ -5776,14 +5793,17 @@ struct ContentView: View, MusicCommandHandling {
         )
     }
 
-    private func openQueueTrack(_ track: YandexTrackReference, previous: Bool = false) {
-        guard queueNavigation.pending != track || !test.isOpeningTrack(track) else { return }
+    private func openQueueTrack(_ track: YandexTrackReference, previous: Bool = false, explicit: Bool = false) {
+        if queueNavigation.pending == track && test.isOpeningTrack(track) {
+            if explicit { queueNavigation.request(track, previous: false, explicit: true) }
+            return
+        }
         diagnosticLaunchTime = ProcessInfo.processInfo.systemUptime
         // A new requested start is pending again: it is not confirmed until
         // WebKit reports a real playing track.
         lastConfirmedStart = false
         trackEnded = false
-        queueNavigation.request(track, previous: previous)
+        queueNavigation.request(track, previous: previous, explicit: explicit)
         let kind: PlayerAttempt.Kind = previous ? .previous : (currentOrigin == .manual ? .manual : .automatic)
         test.openTrack(track, start: true, kind: kind, deadline: launchDeadline)
         launchDeadline = nil
@@ -5815,6 +5835,10 @@ struct ContentView: View, MusicCommandHandling {
             switch command {
             case .play, .playReference, .pause, .resume, .next, .previous, .startFlow, .stopFlow, .seekTo:
                 transportRevision += 1
+                switch command {
+                case .play, .playReference: voice.manualSelection()
+                default: break
+                }
             default: break
             }
         }
@@ -5840,8 +5864,11 @@ struct ContentView: View, MusicCommandHandling {
             return .searching
         case let .play(item):
             guard let track = item.reference else { return .unavailable }
+            spokenCatalogRows = [item]
             setQueueMetadata(track, title: item.title, artist: item.artist)
             MusicPreferences.shared.remember(track, title: item.title, artist: item.artist)
+            cancelFlowSearch()
+            search.cancelAutomatic()
             manualPlayCount += 1
             flow.cancelPlayback()
             flow.reopen()
@@ -5849,11 +5876,13 @@ struct ContentView: View, MusicCommandHandling {
             stopReason = "none"
             trackEnded = false
             currentOrigin = .manual
-            openQueueTrack(track)
+            openQueueTrack(track, explicit: true)
         case let .enqueue(item):
             enqueue(item)
             finishFlowIfReady()
         case let .playReference(track):
+            cancelFlowSearch()
+            search.cancelAutomatic()
             manualPlayCount += 1
             flow.cancelPlayback()
             flow.reopen()
@@ -5861,7 +5890,7 @@ struct ContentView: View, MusicCommandHandling {
             stopReason = "none"
             trackEnded = false
             currentOrigin = .manual
-            openQueueTrack(track)
+            openQueueTrack(track, explicit: true)
         case let .removeQueueItem(track):
             editQueue { $0.remove(track) }
         case let .moveQueueItem(from, to):
@@ -5919,8 +5948,16 @@ struct ContentView: View, MusicCommandHandling {
         case .dislike:
             guard setCurrentDislike() else { return .unavailable }
         case .status:
-            return .status(track: currentSong, playing: test.isPlaying, queue: musicQueue.tracks)
+            return .status(track: confirmedStatusSong, playing: test.isPlaying, queue: musicQueue.tracks)
         case .startFlow:
+            if fromVoice, artistStartPending, let first = autoReserve.first, queueNavigation.pending == nil {
+                artistStartPending = false
+                flow.cancelPlayback()
+                stopReason = "none"
+                openAutoTrack(first.track)
+                return .pending
+            }
+            artistStartPending = false
             startFlow()
             return .pending
         case .stopFlow:
@@ -5928,6 +5965,7 @@ struct ContentView: View, MusicCommandHandling {
             flow.reset()
             autoReserve.removeAll()
             activeMusicTheme = nil
+            trackSeed = nil
             themeRefill = ThemeRefill()
             failedAutomaticTracks.removeAll()
             flowReason = "stopped"
@@ -5994,7 +6032,15 @@ struct ContentView: View, MusicCommandHandling {
     private func applyEntertainmentCommand(_ phrase: String, expected: EntertainmentEngine.Question?) -> String? {
         guard !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return nil }
         let command = VoiceIntentParser.normalize(phrase)
+        if command == "открой развлечения" {
+            screen = .entertainment
+            return "Открываю развлечения."
+        }
         if let game = EntertainmentEngine.requestedGame(command) {
+            if game == .quiz {
+                screen = .entertainment
+                return entertainment.openQuizSetup()
+            }
             entertainment.start(game, category: game == .quiz ? 8 : 0, people: 2, length: game == .quiz ? 10 : nil)
             screen = .entertainment
             if game == .charades { return game.rules }
@@ -6048,6 +6094,15 @@ struct ContentView: View, MusicCommandHandling {
         voice.toggle()
     }
 
+    private var confirmedStatusSong: SongKey? {
+        guard queueNavigation.pending == nil, !test.busy, test.hasFreshMetadata else { return nil }
+        if test.isTrackWidget {
+            guard let ticket = test.attempt, ticket.result == .moving, !ticket.completed,
+                  ticket.track == preferenceTrack else { return nil }
+        }
+        return currentSong
+    }
+
     private var voicePlaybackEvidence: VoicePlaybackEvidence {
         VoicePlaybackEvidence(song: test.snapshot?.songKey ?? test.playedSong,
                               reference: preferenceTrack,
@@ -6060,7 +6115,8 @@ struct ContentView: View, MusicCommandHandling {
                               userPaused: stopReason == "pause" || stopReason == "stopped",
                               clockPosition: test.clock.current(), transport: transportRevision,
                               observation: (voiceRecovering ? PlaybackObservation.recovering :
-                                  (recoveryNotice != nil ? .failed : test.playbackObservation)).rawValue)
+                                  (recoveryNotice != nil ? .failed : test.playbackObservation)).rawValue,
+                              confirmedMetadata: confirmedStatusSong != nil)
     }
 
     private func beginMusicDucking(_ turn: UUID) async -> String {
@@ -6445,6 +6501,8 @@ struct ContentView: View, MusicCommandHandling {
         let canonical = VoiceIntentParser.catalogQuery(query)
         let lookup = canonical.hasPrefix("альбом ") ? String(canonical.dropFirst("альбом ".count)) : canonical
         search.run(lookup, origin: .automatic, onResults: { items in
+            guard !finished else { return }
+            self.spokenCatalogRows = Array(items.prefix(40))
             finish(VoiceIntentParser.voicedCatalogMatch(query: canonical, in: items))
         }, onFailure: {
             finish(.failed)
@@ -6455,7 +6513,10 @@ struct ContentView: View, MusicCommandHandling {
         guard selection.valid, stillCurrent(), !search.busy, !preparingSelection else { return 0 }
         cancelFlowSearch()
         preparingSelection = true
-        defer { preparingSelection = false }
+        defer {
+            preparingSelection = false
+            if !stillCurrent(), test.isPlaying, !search.isBusy { refillIfNeeded() }
+        }
         let sourceArtist = selection.kind == .similar ? currentSong.map { VoiceIntentParser.normalize($0.artist) } : nil
         let candidates = selection.candidates.filter { VoiceIntentParser.normalize($0.artist) != sourceArtist }
         for (index, candidate) in candidates.prefix(3).enumerated() {
@@ -6482,6 +6543,8 @@ struct ContentView: View, MusicCommandHandling {
             activeMusicTheme = oldTheme
             autoReserve = oldReserve
         } else {
+            trackSeed = nil
+            artistStartPending = selection.kind == .artist
             themeRefill = ThemeRefill()
             if selection.kind != .album { themeRefill.seed(selection, sourceArtist: currentSong?.artist) }
             if selection.kind == .artist && confirmed.allSatisfy({ $0.matchesArtist(selection.label) }) {
@@ -6517,7 +6580,25 @@ struct ContentView: View, MusicCommandHandling {
         }
     }
 
+    private func commitTrackDirection(_ track: YandexTrackReference) {
+        cancelFlowSearch()
+        let row = spokenCatalogRows.first { $0.reference == track }
+        let title = row?.title ?? currentSong?.title ?? metadata(for: track)?.title ?? ""
+        let artist = row?.artist ?? currentSong?.artist ?? metadata(for: track)?.artist ?? ""
+        let seed = row ?? CatalogTrack(albumID: track.albumID, trackID: track.trackID, title: title, artist: artist)
+        artistStartPending = false
+        trackSeed = seed
+        activeMusicTheme = MusicSelection(kind: .track, label: title, candidates: [])
+        autoReserve.removeAll()
+        failedAutomaticTracks.removeAll()
+        themeRefill.seedTrack(artist, credits: seed.creditedArtists)
+        flow.succeed()
+    }
+
     private func discoverThemeReserve() {
+        #if DEBUG && targetEnvironment(simulator)
+        if OneMusicLoginTest.usesMockPlayback && trackSeed != nil { return }
+        #endif
         guard themeTask == nil, !search.isBusy, !showSearchPreview, autoReserve.count < SmartFlow.reserveTarget else { return }
         let owner = UUID()
         themeOwner = owner
@@ -6528,7 +6609,7 @@ struct ContentView: View, MusicCommandHandling {
             for _ in 0..<3 {
                 guard !Task.isCancelled, themeOwner == owner, stopReason != "pause", stopReason != "stopped",
                       !search.isBusy, autoReserve.count < SmartFlow.reserveTarget else { return }
-                if !themeRefill.verifiedBacklog.isEmpty {
+                if !themeRefill.verifiedBacklog.isEmpty && (trackSeed == nil || !themeRefill.hasArtistQuery) {
                     let added = buildReserve(from: themeRefill.verifiedBacklog)
                     let used = Set(excludedReferences.map(\.trackID))
                     themeRefill.verifiedBacklog.removeAll { added == 0 || used.contains($0.trackID) }
@@ -6558,11 +6639,23 @@ struct ContentView: View, MusicCommandHandling {
                     return
                 }
                 voice.diagnosticTimeline.record(.musicRefill, durationMs: Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
-                let accepted = query.confirmed(in: rows)
-                let added = buildReserve(from: accepted)
+                var accepted = query.confirmed(in: rows)
+                if let seed = trackSeed {
+                    accepted.removeAll { row in
+                        row.trackID == seed.trackID ||
+                        (VoiceIntentParser.normalize(row.title) == VoiceIntentParser.normalize(seed.title) &&
+                         seed.creditedArtists.contains { row.matchesArtist($0) })
+                    }
+                    themeRefill.expandTrack(accepted.filter { row in
+                        guard let ref = row.reference else { return false }
+                        return !preferences.isExcluded(ref, title: row.title, artist: row.artist)
+                    }, favorites: preferences.favoriteArtists, history: playbackLog.recentArtists)
+                }
+                let added = buildReserve(from: accepted, target: trackSeed == nil ? SmartFlow.reserveTarget : min(SmartFlow.reserveTarget, autoReserve.count + 2))
                 if added > 0 {
                     let used = Set(excludedReferences.map(\.trackID))
-                    themeRefill.verifiedBacklog = Array(accepted.filter { !used.contains($0.trackID) }.prefix(40))
+                    let backlog = (trackSeed == nil ? [] : themeRefill.verifiedBacklog) + accepted
+                    themeRefill.verifiedBacklog = Array(backlog.filter { !used.contains($0.trackID) }.prefix(40))
                     if case .candidate = query, activeMusicTheme?.kind != .artist {
                         themeRefill.remember(accepted, favorites: preferences.favoriteArtists)
                     }
@@ -7613,7 +7706,7 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6.6")
+            Text("+ONE / WebKit v10.6.7")
 
                 .font(.headline.italic())
 
@@ -7910,7 +8003,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6.6 · воспроизведение",
+            "+ONE v10.6.7 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -7948,6 +8041,10 @@ struct ContentView: View, MusicCommandHandling {
     private var voiceHealth: VoiceHealth {
         var health = voice.healthSnapshot
         health.quizPercent = test.quizPercent
+        let session = AVAudioSession.sharedInstance()
+        health.audioMode = session.mode.rawValue
+        health.outputPorts = session.currentRoute.outputs.map { $0.portType.rawValue }
+        health.inputPorts = session.currentRoute.inputs.map { $0.portType.rawValue }
         let ports = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType)
         if ports.contains(.builtInMic) { health.input = .builtIn }
         else if ports.contains(.bluetoothHFP) || ports.contains(.bluetoothLE) { health.input = .bluetooth }
@@ -7960,8 +8057,8 @@ struct ContentView: View, MusicCommandHandling {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.6",
-            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "21",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.7",
+            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "22",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
             capture: .init(microphoneAvailable: AVAudioApplication.shared.recordPermission == .granted,
@@ -7983,11 +8080,18 @@ struct ContentView: View, MusicCommandHandling {
         let active = timeline.session != nil && timeline.session?.endedAt == nil
         return Section("Диагностика") {
             if active {
+                if timeline.counters.attempts == 0 && voice.addressCheckCount == nil {
+                    Button("Проверка голоса · 5 обращений") { voice.beginFiveAddresses() }
+                }
+                if let count = voice.addressCheckCount {
+                    Text("Скажи «Плюсик, что сейчас играет?» пять раз с паузами. Подтверждено имён — \(count).")
+                }
                 Button("Отметить попытку (\(timeline.counters.attempts)/20)") {
                     voice.diagnosticTimeline.record(.attempt)
                 }
-                .disabled(timeline.counters.attempts >= 20)
+                .disabled(timeline.counters.attempts >= 20 || voice.addressCheckCount != nil)
                 Button("Завершить тестовую сессию") {
+                    voice.finishAddressCheck()
                     voice.diagnosticTimeline.finish(router: .init(aiSettings.sessionUsage))
                 }
             } else {
@@ -7995,6 +8099,7 @@ struct ContentView: View, MusicCommandHandling {
                     ForEach(DiagnosticTimeline.Conditions.allCases) { Text($0.label).tag($0) }
                 }
                 Button("Начать тестовую сессию") {
+                    voice.resetAddressCheck()
                     voice.diagnosticTimeline.start(route: diagnosticRoute, conditions: diagnosticConditions, router: .init(aiSettings.sessionUsage))
                 }
             }
@@ -8348,7 +8453,8 @@ struct ContentView: View, MusicCommandHandling {
                 flowErrorCategory = "widget-start"
                 return
             }
-            guard stopReason != "pause", stopReason != "stopped" else { return }
+            guard stopReason != "pause", stopReason != "stopped",
+                  track == queueNavigation.pending else { return }
             flowErrorCategory = "none"
             if let started = diagnosticLaunchTime {
                 voice.diagnosticTimeline.record(.musicLaunch, durationMs: Int((ProcessInfo.processInfo.systemUptime - started) * 1000))
@@ -8363,11 +8469,11 @@ struct ContentView: View, MusicCommandHandling {
                 knownCatalog.remember(track, song: song)
                 setQueueMetadata(track, title: song.title, artist: song.artist)
             }
+            if queueNavigation.shouldSeed(track) { commitTrackDirection(track) }
             // The origin is decided when the track is requested, not re-derived
             // here, so a manual play of a song that also sits in the reserve is
             // still a manual play.
             autoReserve.removeAll { $0.track.trackID == track.trackID }
-            guard track == queueNavigation.pending else { return }
             editQueue { queueNavigation.confirm(track, queue: &$0) }
             flowReason = "playing-confirmed"
             finishFlowIfReady()

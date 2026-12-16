@@ -183,6 +183,24 @@ struct VoiceHealth: Encodable {
     var systemVoice: String?
     var contextTurns = 0
     var quizPercent: Int?
+    var lastWindow: InputPulse.Window?
+    var partialResults = 0
+    var audioMode: String?
+    var outputPorts: [String] = []
+    var inputPorts: [String] = []
+    var calibrationTarget: Int?
+    var calibrationConfirmed: Int?
+    var recognitionActive = false
+    var recognitionMode = "—"
+    var contextHints = false
+    var voiceProcessing: Bool?
+    var lastFailureClass: String?
+    var duckStartedMs: Int?
+    var duckRequestMs: Int?
+    var duckResultMs: Int?
+    var duckConfirmed: Bool?
+    var rejections: [String: Int] = [:]
+    var responseFormat: AIResponse.Format?
     var modelIssue: DiagnosticTimeline.Kind?
 }
 

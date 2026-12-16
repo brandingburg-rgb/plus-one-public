@@ -13,9 +13,15 @@ struct CaptureRecovery {
 enum SpokenReply {
     static let retry = "Не получилось ответить. Повтори, пожалуйста."
 
+    // A spoken answer cannot contain serialized fields, even inside a valid answer envelope.
+    static func resemblesPayload(_ text: String) -> Bool {
+        text.range(of: #"(?i)[{}]|^\s*\[|\b(kind|query|selection|text|tool_calls|arguments)["']?\s*:"#,
+                   options: .regularExpression) != nil
+    }
+
     static func clean(_ raw: String, brief: Bool = false) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.contains("{"), !text.contains("}"), !text.contains("```"),
+        guard !resemblesPayload(text), !text.contains("```"),
               !["malformed-json", "invalid-response", "finish_reason", "traceback", "http error", "api_key", "routerai error"]
                 .contains(where: { text.lowercased().contains($0) }) else { return retry }
         func replace(_ pattern: String, _ value: String) {

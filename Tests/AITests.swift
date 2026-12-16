@@ -3,6 +3,22 @@ import XCTest
 
 @MainActor
 final class LiveProviderTests: XCTestCase {
+    func testDialogueWithoutActionContractAndHostileFormats() async throws {
+        for raw in ["BMW выпускает **спорткары**.", "Следующий трек", "{oops", #"{"kind":"next"}"#, #"вот {"kind":"pause"}"#, #"{"kind":"answer","text":"kind: next"}"#, "[]"] {
+            let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { req in
+                let body = try XCTUnwrap(req.httpBody)
+                XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("Верни только JSON"))
+                return try self.answer(raw, at: XCTUnwrap(req.url))
+            })
+            let valid = raw.hasPrefix("BMW") || raw == "Следующий трек"
+            do {
+                let result = try await provider.respond(to: .host("Расскажи про BMW", allowedActions: [.answer, .clarify, .noAction]))
+                XCTAssertTrue(valid)
+                XCTAssertEqual(result.plan, [.answer(raw)])
+            } catch { XCTAssertFalse(valid); XCTAssertTrue(error is AIProviderError) }
+        }
+    }
+
     private final class MemoryKeys: AIKeyStorage {
         var value: String?
         func read() throws -> String? { value }

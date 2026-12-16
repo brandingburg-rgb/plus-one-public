@@ -131,6 +131,12 @@ struct WakeWordGate {
 
     /// Preserve quotations and names for the intent parser. A greeting before
     /// the name is allowed, while a mid-sentence mention is ignored.
+    // A split name can provisionally lower music, never authorize an action.
+    static func probableName(_ phrase: String) -> Bool {
+        let words = VoiceIntentParser.normalize(phrase)
+        return ["плюс ик", "эй плюс ик"].contains { words == $0 || words.hasPrefix($0 + " ") }
+    }
+
     static func addressedCommand(_ phrase: String) -> String? {
         let pattern = #"(?i)^\s*(?:эй[\s,!]+)?плюсик(?![\p{L}\p{N}_-])[\s,:.!?—–]*"#
         guard let prefix = phrase.range(of: pattern, options: .regularExpression) else { return nil }

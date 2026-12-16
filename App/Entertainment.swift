@@ -131,6 +131,7 @@ struct EntertainmentEngine {
     enum Phase: Equatable { case setup, playing, finished }
     private(set) var phase: Phase = .setup
     private(set) var game: PartyGame = .quiz
+    var setupGame: PartyGame = .quiz
     private(set) var deck: [PartyCard] = []
     private(set) var scores: [Int] = []
     private(set) var turn = 0
@@ -221,9 +222,16 @@ struct EntertainmentEngine {
         phase = .finished
     }
 
+    mutating func openQuizSetup() -> String {
+        guard phase != .playing else { return "Игра уже идёт." }
+        if phase == .finished { self = EntertainmentEngine() }
+        setupGame = .quiz
+        return "Открываю викторину. Нажми Начать игру."
+    }
+
     static func requestedGame(_ phrase: String) -> PartyGame? {
         switch phrase {
-        case "начни викторину", "запусти викторину": return .quiz
+        case "давай сыграем в викторину", "давай сыграем викторину", "давай викторину", "хочу сыграть в викторину", "открой викторину", "начни викторину", "запусти викторину": return .quiz
         case "начни крокодила", "запусти крокодила": return .charades
         case "начни вопросы компании", "запусти вопросы компании": return .conversation
         default: return nil
@@ -237,7 +245,7 @@ struct EntertainmentView: View {
     let stopVoice: () -> Void
     let voiceBusy: () -> Bool
     let waitingForAnswer: Bool
-    @State private var game: PartyGame = .quiz
+    private var game: PartyGame { engine.setupGame }
     @State private var category = 8
     @State private var people = 2
     @State private var questionCount = 15
@@ -287,7 +295,7 @@ struct EntertainmentView: View {
 
     private var setup: some View {
         Group {
-            Picker("Игра", selection: $game) {
+            Picker("Игра", selection: $engine.setupGame) {
                 ForEach(PartyGame.allCases) { Text($0.rawValue).tag($0) }
             }
             .onChange(of: game) { _, next in category = next == .quiz ? 8 : 0 }

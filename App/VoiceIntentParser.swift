@@ -74,7 +74,7 @@ enum VoiceIntentParser {
     /// catalog query; the parser never assumes which word is the artist.
     private static let requestVerbs = ["поставь", "ставь", "вруби", "включи", "включай", "запусти", "сыграй", "найди", "поиграй"]
     private static let pauseMarkers = ["пауза", "паузу", "останови", "стоп", "приостанови"]
-    private static let resumeMarkers = ["продолжай", "продолжи", "возобнови", "играй дальше", "дальше играй", "сними паузу", "сними с паузы"]
+    private static let resumeMarkers = ["продолжить", "продолжай", "продолжи", "возобнови", "играй дальше", "дальше играй", "сними паузу", "сними с паузы"]
 
     /// Folds case and maps "ё" to "е", and keeps only letters/digits/space,
     /// so the comparison never depends on punctuation, ё/е or stray spacing.
@@ -282,7 +282,7 @@ enum VoiceIntentParser {
     static func catalogQuery(_ raw: String) -> String {
         let text = normalize(raw)
         let aliases = ["эминема": "eminem", "эминем": "eminem", "эминэма": "eminem",
-                       "эминэм": "eminem", "рианну": "rihanna", "рианна": "rihanna",
+                       "эминэм": "eminem", "риану": "rihanna", "риана": "rihanna", "рианну": "rihanna", "рианна": "rihanna",
                        "имэджин дрэгонс": "imagine dragons", "имеджин драгонс": "imagine dragons",
                        "майкла джексона": "michael jackson", "майкл джексон": "michael jackson"]
         for prefix in ["альбом ", "песни ", "треки ", "исполнителя "] where text.hasPrefix(prefix) {
@@ -304,19 +304,20 @@ enum VoiceIntentParser {
             if value.hasSuffix("у") { variants.append(String(value.dropLast()) + "а") }
             if value.hasSuffix("ю") { variants.append(String(value.dropLast()) + "я") }
         }
-        let artistTracks = items.filter { item in variants.contains { item.matchesArtist($0) } }
-        let knownArtist = ["eminem", "rihanna", "imagine dragons", "michael jackson"].contains(value)
-        if knownArtist && artistTracks.isEmpty { return .notFound }
-        if (Set(artistTracks.map(\.trackID)).count >= 2 || ((variants.count > 1 || knownArtist) && !artistTracks.isEmpty)),
-           let first = artistTracks.first,
+        let artistTracks = items.filter { item in
+            item.reference != nil && item.automaticContent.kind.isAllowed && item.creditedArtists.contains { variants.contains(normalize($0)) }
+        }
+        if let first = artistTracks.first,
            let label = first.creditedArtists.first(where: { variants.contains(normalize($0)) }) {
             return .artistSelection(label.trimmingCharacters(in: .whitespaces), artistTracks)
         }
+        // Never confuse a canonical artist alias with an unrelated title.
+        if ["eminem", "rihanna", "imagine dragons", "michael jackson"].contains(value) { return .notFound }
         for variant in variants {
             let exact = items.filter { normalize($0.title) == variant }
             if !exact.isEmpty { return catalogMatch(query: variant, in: exact) }
         }
-        return catalogMatch(query: query, in: items)
+        return catalogMatch(query: value, in: items)
     }
 
     private static func comparisonTokens(_ value: String) -> [String] {

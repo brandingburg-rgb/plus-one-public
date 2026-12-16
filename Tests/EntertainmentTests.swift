@@ -3,6 +3,23 @@ import XCTest
 @testable import PlusOne
 
 final class EntertainmentTests: XCTestCase {
+    func testQuizNavigationDoesNotStartOrResetGame() {
+        var engine = EntertainmentEngine()
+        engine.setupGame = .charades
+        for command in ["давай сыграем в викторину", "давай сыграем викторину", "давай викторину",
+                        "хочу сыграть в викторину", "открой викторину", "запусти викторину"] {
+            XCTAssertEqual(EntertainmentEngine.requestedGame(command), .quiz)
+            _ = engine.openQuizSetup()
+            XCTAssertEqual(engine.phase, .setup)
+            XCTAssertEqual(engine.setupGame, .quiz)
+        }
+        engine.start(.quiz, category: 8, people: 2, length: 10)
+        let question = engine.activeQuestion
+        _ = engine.openQuizSetup()
+        XCTAssertEqual(engine.activeQuestion, question)
+        XCTAssertEqual(engine.phase, .playing)
+    }
+
     func testQuizMaintainsAbsoluteLevelsThroughResultsAndExit() throws {
         var game = EntertainmentEngine()
         func level(_ speaking: Bool, result: Bool = false) -> Int {

@@ -490,6 +490,36 @@ final class MusicQueueTests: XCTestCase {
 }
 
 final class SmartMusicFlowTests: XCTestCase {
+    func testExplicitWaveRejectsStaleStartsAndPreservesManualQueue() throws {
+        let a = try XCTUnwrap(YandexTrackReference("https://music.yandex.ru/album/1/track/11"))
+        let b = try XCTUnwrap(YandexTrackReference("https://music.yandex.ru/album/2/track/22"))
+        let c = try XCTUnwrap(YandexTrackReference("https://music.yandex.ru/album/3/track/33"))
+        var nav = QueueNavigation()
+        var queue = MusicQueue(links: b.shareLink)
+        nav.request(a, previous: false, explicit: true)
+        nav.cancelPending()
+        XCTAssertFalse(nav.shouldSeed(a))
+        nav.request(a, previous: false, explicit: true)
+        nav.request(b, previous: false, explicit: true)
+        nav.request(c, previous: false, explicit: true)
+        XCTAssertFalse(nav.shouldSeed(a))
+        XCTAssertFalse(nav.shouldSeed(b))
+        XCTAssertTrue(nav.shouldSeed(c))
+        nav.confirm(c, queue: &queue)
+        XCTAssertEqual(queue.nextUp, b)
+        XCTAssertFalse(nav.shouldSeed(c))
+        nav.request(b, previous: false)
+        XCTAssertFalse(nav.shouldSeed(b))
+        var refill = ThemeRefill()
+        refill.useOnlyArtist("Imagine Dragons")
+        refill.seedTrack("2Pac", credits: ["2Pac", "Talent"])
+        XCTAssertEqual(refill.next()?.text, "2Pac")
+        XCTAssertEqual(refill.next()?.text, "Talent")
+        refill.seedTrack("Rihanna", credits: ["Rihanna"])
+        XCTAssertEqual(refill.next()?.text, "Rihanna")
+        XCTAssertNil(refill.next())
+    }
+
     func testSerializedTalkIsExcludedWithoutRejectingPartTitles() {
         let series = "Аркадий Романов. «Это было в России: музыка 2010-х от кальян-рэпа до постпанка». Часть "
         let rows = [6, 10, 11].enumerated().map { index, part in

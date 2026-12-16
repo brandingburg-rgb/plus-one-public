@@ -17,6 +17,7 @@ struct VoicePlaybackEvidence: Equatable {
     var clockPosition: Double?
     var transport = 0
     var observation = "—"
+    var confirmedMetadata = true
 
     var text: String {
         let id = reference.map { "\($0.albumID):\($0.trackID)" } ?? "—"
@@ -312,7 +313,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.6.6 · голос",
+            "+ONE v10.6.7 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -381,9 +382,14 @@ final class VoiceSessionCoordinator: ObservableObject {
     var healthSnapshot: VoiceHealth {
         var report = health
         report.signal = speech.inputReading
+        report.recognitionActive = speech.diagnostics.recognitionTaskActive
+        report.recognitionMode = speech.diagnostics.mode
+        report.voiceProcessing = speech.diagnostics.voiceProcessing
+        report.contextHints = speech.diagnostics.contextHints
         if let last = report.signal?.lastUptime {
             report.recentBuffer = speech.diagnostics.tapInstalled && ProcessInfo.processInfo.systemUptime - last < 1
         }
+        report.calibrationConfirmed = health.calibrationConfirmed ?? addressCheckCount
         report.contextTurns = conversation.turns.count
         return report
     }
@@ -418,7 +424,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var earlyDucking: Task<Void, Never>?
     private var awaitingContinuation = false
     private var expectsShortReply = false
-    private var pendingCatalogChoice: (options: [CatalogTrack], deadline: Double)?
+    private var pendingCatalogChoice: (options: [CatalogTrack], deadline: Double, repeated: Bool)?
     private var conversationID = UUID()
     private var eventOrigin: Double?
     @Published var diagnosticTimeline = DiagnosticTimeline() {
@@ -435,6 +441,29 @@ final class VoiceSessionCoordinator: ObservableObject {
             }
         }
     }
+    private var addressBaseline: Int?
+    var addressCheckCount: Int? {
+        addressBaseline.map { max(0, diagnosticTimeline.counters.confirmed - $0) }
+    }
+
+    func beginFiveAddresses() {
+        guard let session = diagnosticTimeline.session, session.endedAt == nil, addressBaseline == nil else { return }
+        addressBaseline = diagnosticTimeline.counters.confirmed
+        health.calibrationTarget = 5
+        objectWillChange.send()
+    }
+
+    func finishAddressCheck() {
+        health.calibrationConfirmed = addressCheckCount
+        addressBaseline = nil
+    }
+
+    func resetAddressCheck() {
+        addressBaseline = nil
+        health.calibrationTarget = nil
+        health.calibrationConfirmed = nil
+    }
+
     private var diagnosticDefaults: UserDefaults?
     private var diagnosticCheckpoint: Task<Void, Never>?
 
@@ -596,6 +625,15 @@ final class VoiceSessionCoordinator: ObservableObject {
         modelRequests = 0
     }
 
+    private func renewConversation(now: Double) {
+        if now >= conversationDeadline { clearConversation() }
+        if now >= modelDeadline {
+            modelDeadline = now + 120
+            modelRequests = 0
+        }
+        conversationDeadline = now + 120
+    }
+
     private func expireConversationAfterIdle() {
         conversationExpiry?.cancel()
         conversationExpiry = Task { [weak self] in
@@ -708,13 +746,14 @@ final class VoiceSessionCoordinator: ObservableObject {
         case .finishConversation: return true
         default: break
         }
-        if ["следующая песня", "следующий трек", "следующую песню", "предыдущая песня",
+        if ["открой развлечения", "пауза", "продолжить", "продолжи", "продолжай", "стоп", "предыдущий трек", "следующая песня", "следующий трек", "следующую песню", "предыдущая песня",
             "поставь на паузу", "продолжай музыку", "что сейчас играет", "дальше", "нет дальше",
             "еще дальше", "а кто ее поет", "кто ее поет", "кто поет"].contains(value) { return true }
         if ["расскажи ", "поставь ", "включи ", "объясни ", "скажи ", "нет давай ", "а поставь ", "а включи ",
              "а что ты думаешь", "а кто это поет", "давай другой ", "давай другую ",
              "а теперь "].contains(where: value.hasPrefix) { return true }
-        if ["а какая ", "а какие ", "а какой ", "а сколько ", "а где ", "а когда ", "а кто ", "а что ", "а как ", "а почему ", "а зачем "].contains(where: value.hasPrefix) { return true }
+        if EntertainmentEngine.requestedGame(value) != nil { return true }
+        if ["какая ", "сколько ", "какие ", "а какая ", "а какие ", "а какой ", "а сколько ", "а где ", "а когда ", "а кто ", "а что ", "а как ", "а почему ", "а зачем "].contains(where: value.hasPrefix) { return true }
         return phrase.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") &&
             ["что ", "как ", "почему ", "зачем ", "кто ", "когда "].contains(where: value.hasPrefix)
     }
@@ -736,6 +775,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard let eventOrigin else { return }
         let elapsed = Int((ProcessInfo.processInfo.systemUptime - eventOrigin) * 1000)
         diagnostics.milestones[name] = elapsed
+        if name == "duckStartedMs" { health.duckStartedMs = elapsed }
         let kind: DiagnosticTimeline.Kind?
         switch name {
         case "wakeCandidateDetectedMs": kind = .wakeCandidate
@@ -756,6 +796,11 @@ final class VoiceSessionCoordinator: ObservableObject {
         eventOrigin = now
         diagnostics.timingOrigin = now
         wakeCandidate = turn
+        health.lastWindow = speech.inputReading?.window
+        health.duckRequestMs = nil
+        health.duckStartedMs = nil
+        health.duckConfirmed = nil
+        health.duckResultMs = nil
         diagnostics.conversationID = conversationID.uuidString
         refreshSpeechDiagnostics()
         mark("wakeCandidateDetectedMs")
@@ -779,6 +824,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func rollbackCandidate(_ reason: String) {
         guard wakeCandidate != nil else { return }
+        health.rejections[reason, default: 0] += 1
         sessionID = nil
         wakeCandidate = nil
         addressedPartial = nil
@@ -819,8 +865,13 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func handleWakeSegment(_ segment: WakeSegment) {
         let text = segment.text
+        if !segment.final { health.partialResults += 1 }
         let now = ProcessInfo.processInfo.systemUptime
         let addressed = WakeWordGate.addressedCommand(text)
+        if !segment.final, addressed == nil, !VoiceIntentParser.containsQuotedCommand(in: text), WakeWordGate.probableName(text) {
+            beginWakeCandidate(now: now)
+            return
+        }
         if !segment.final, addressed != nil { addressedPartial = segment }
         let revisedLocal = Self.recoverFinal(segment, from: addressedPartial)
         let namedContinuation = nameDeadline > now
@@ -830,6 +881,10 @@ final class VoiceSessionCoordinator: ObservableObject {
             ["ответ ", "правильный ответ ", "вариант "].contains { VoiceIntentParser.normalize(text).hasPrefix($0) }
         let choiceReply = pendingCatalogChoice.map { now < $0.deadline && Self.isChoiceReply(text, options: $0.options) } ?? false
         let continuation = quizReply || choiceReply || Self.isAddressedFollowUp(text, expectsShortReply: expectsShortReply)
+        if segment.final, addressed == nil, WakeWordGate.probableName(text) {
+            if wakeCandidate != nil { rollbackCandidate("split-name-unconfirmed") }
+            return
+        }
         let eligible = addressed != nil || revisedLocal || (namedContinuation && (!segment.final || continuation)) ||
             (followUpAllowed && continuation)
         guard eligible else {
@@ -857,11 +912,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         mark("commandFinalizedMs")
         diagnostics.finalReceived = true
         suspendWake()
-        if conversationDeadline <= now || modelDeadline <= now {
-            clearConversation()
-            modelDeadline = now + 120
-        }
-        conversationDeadline = now + 120
+        renewConversation(now: now)
         expireConversationAfterIdle()
         diagnostics.conversationID = conversationID.uuidString
         if addressed == nil && !namedContinuation { note("followUpAccepted") }
@@ -974,11 +1025,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard !state.isBusy else { return }
         suspendWake()
         let now = ProcessInfo.processInfo.systemUptime
-        if now >= conversationDeadline || now >= modelDeadline {
-            clearConversation()
-            modelDeadline = now + 120
-        }
-        conversationDeadline = now + 120
+        renewConversation(now: now)
         expireConversationAfterIdle()
         let id = beginTurn()
         state = .requestingPermission
@@ -1110,8 +1157,15 @@ final class VoiceSessionCoordinator: ObservableObject {
         duckTurn = id
         duckOwned = true
         mark("duckRequestedMs")
+        if diagnostics.milestones["wakeCandidateDetectedMs"] != nil {
+            health.duckRequestMs = diagnostics.milestones["duckRequestedMs"]
+        }
         let mode = await router.beginVoiceDucking(turn: id)
         guard id == sessionID else { return }
+        if let origin = eventOrigin, diagnostics.milestones["wakeCandidateDetectedMs"] != nil {
+            health.duckResultMs = Int((ProcessInfo.processInfo.systemUptime - origin) * 1000)
+            health.duckConfirmed = health.duckStartedMs != nil && mode.hasPrefix("duckingMode=ducking")
+        }
         diagnostics.ducking = mode
         if let beforeDucking { note("media-before \(beforeDucking.text)") }
         guard !mode.hasPrefix("duckingMode=ducking"), beforeDucking?.playing == true else { return }
@@ -1265,6 +1319,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         recognizedText = text
         refreshSpeechDiagnostics()
         if !isFinal {
+            health.partialResults += 1
             diagnostics.partials += 1
             if isCapturing { state = .recognizing }
             return
@@ -1284,7 +1339,26 @@ final class VoiceSessionCoordinator: ObservableObject {
             speak("Я не услышал фразу. Попробуй ещё раз.")
             return
         }
-        processPhrase(text)
+        let command = WakeWordGate.addressedCommand(text) ?? text
+        processPhrase(command.isEmpty ? text : command)
+    }
+
+    var awaitingCatalogChoice: Bool { pendingCatalogChoice.map { ProcessInfo.processInfo.systemUptime < $0.deadline } ?? false }
+
+    private func discardChoices() {
+        pendingCatalogChoice = nil
+        albumChoices = []
+        expectsShortReply = false
+        listenAfterSpeech = false
+    }
+
+    func manualSelection() {
+        let pending = pendingCatalogChoice != nil || state == .thinking || activeCommand != nil || listenAfterSpeech || (isRecognizing && attempts > 1)
+        discardChoices()
+        if pending {
+            endTurn(reason: "manual-selection", allowResume: false, keepContext: true)
+            scheduleWake()
+        }
     }
 
     private static func isChoiceReply(_ text: String, options: [CatalogTrack]) -> Bool {
@@ -1295,6 +1369,9 @@ final class VoiceSessionCoordinator: ObservableObject {
     private func processPhrase(_ text: String) {
         mark("routingStartedMs")
         detailed = ["подробно", "подробнее", "развернуто"].contains { VoiceIntentParser.normalize(text).contains($0) }
+        if gameListening, EntertainmentEngine.requestedGame(VoiceIntentParser.normalize(text)) == .quiz {
+            gameListening = false
+        }
         if gameListening {
             gameListening = false
             guard let expected = turnQuestion, expected == currentGameQuestion?() else {
@@ -1308,24 +1385,34 @@ final class VoiceSessionCoordinator: ObservableObject {
             }
             return
         }
-        if let choice = pendingCatalogChoice, VoiceIntentParser.parse(text) != .finishConversation {
-            if ProcessInfo.processInfo.systemUptime >= choice.deadline {
-                pendingCatalogChoice = nil
-            } else {
-                let normalized = VoiceIntentParser.normalize(text)
-                let named = choice.options.filter { VoiceIntentParser.normalize($0.title) == normalized }
-                if let track = VoiceIntentParser.clarification(text, choices: choice.options) ?? (named.count == 1 ? named.first : nil) {
-                    pendingCatalogChoice = nil
-                    let album = albumChoices.filter { $0.albumID == track.albumID }
-                    albumChoices = []
-                    if !album.isEmpty {
-                        if let router, router.installAlbum(album) > 0 { run(.playMusic) }
-                        else { speak(VoiceLines.notFound) }
-                    } else { play(track) }
-                } else {
-                    offerChoices(choice.options)
+        if let choice = pendingCatalogChoice {
+            let options = choice.options
+            let album = albumChoices
+            discardChoices()
+            let normalized = VoiceIntentParser.normalize(text)
+            let intent = VoiceIntentParser.parse(text)
+            if ProcessInfo.processInfo.systemUptime < choice.deadline,
+               intent == .unknown || intent == .repeatPrompt,
+               !VoiceIntentParser.containsQuotedCommand(in: text),
+               normalized != "открой развлечения", EntertainmentEngine.requestedGame(normalized) == nil {
+                let named = options.filter { VoiceIntentParser.normalize($0.title) == normalized }
+                let ordinal = ["первый","первая","первую","1","один","вторая","второй","вторую","два","2","третья","третий","третью","три","3"]
+                let number = normalized.hasPrefix("вариант ") ? String(normalized.dropFirst(8)) : normalized
+                let selected = ordinal.contains(number) ? VoiceIntentParser.clarification(text, choices: options) :
+                    (named.count == 1 ? named.first : nil)
+                if let track = selected {
+                    let rows = album.filter { $0.albumID == track.albumID }
+                    if rows.isEmpty { play(track) }
+                    else if let router, router.installAlbum(rows) > 0 { run(.playMusic) }
+                    else { speak(VoiceLines.notFound) }
+                    return
                 }
-                return
+                if intent == .repeatPrompt || ordinal.contains(number) || ["этот","эту","вот этот","вот эту"].contains(normalized) {
+                    guard !choice.repeated else { speak("Выбор отменён."); return }
+                    albumChoices = album
+                    offerChoices(options, deadline: choice.deadline)
+                    return
+                }
             }
         }
         if LegacyMusicGain.requestsSystemVolume(text) {
@@ -1351,7 +1438,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         if case let .local(intent) = route {
             diagnosticTimeline.record(.localCommand)
             if intent == .nowPlaying && partyEnabled {
-                conversation.currentTrack = router?.observePlayback()?.song.map { "\($0.artist), \($0.title)" }
+                conversation.currentTrack = router?.observePlayback().flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
                 conversation.record(.person, text)
                 continueAfterAnswer = true
             }
@@ -1361,16 +1448,17 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard settings.configured else { speak("Сейчас могу помочь с местными командами и музыкой."); return }
         guard let id = sessionID, modelRequests < 6, ProcessInfo.processInfo.systemUptime < modelDeadline else {
             continueAfterAnswer = partyEnabled
-            speak("Лимит ответов ИИ в этом разговоре исчерпан. Музыкальные команды доступны.")
+            suppressHistory = true
+            speak("Сделаем короткую паузу. Музыкальные команды доступны.")
             return
         }
         modelRequests += 1
         cloudTurn = id
         aiHost.allowsModel = true
-        conversation.currentTrack = router?.observePlayback()?.song.map { "\($0.artist), \($0.title)" }
+        conversation.currentTrack = router?.observePlayback().flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
         var allowed: Set<AIActionKind> = [.answer, .clarify, .noAction]
         let normalized = VoiceIntentParser.normalize(text)
-        if route == .model(.musicWish) || ["а теперь ", "нет не эту", "нет другую", "нет давай "].contains(where: normalized.hasPrefix) {
+        if route == .model(.musicWish) || ["а теперь музыку", "нет не эту", "нет другую", "нет давай "].contains(where: normalized.hasPrefix) {
             allowed.insert(.musicSelection)
         } else if route == .model(.hardSearch) ||
             ["поставь ", "включи ", "добавь "].contains(where: normalized.hasPrefix) {
@@ -1384,6 +1472,7 @@ final class VoiceSessionCoordinator: ObservableObject {
             self.diagnostics.commandMs = self.commandStarted.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
             switch outcome {
             case let .model(response, plan, _):
+                self.health.responseFormat = response.format
                 self.diagnosticTimeline.record(.modelResponse, durationMs: response.latencyMilliseconds)
                 self.diagnostics.milestones["providerLatencyMs"] = response.latencyMilliseconds
                 self.note("ai model=\(response.modelID) latencyMs=\(response.latencyMilliseconds) \(response.usage.report)")
@@ -1441,6 +1530,11 @@ final class VoiceSessionCoordinator: ObservableObject {
                 default: event = .modelFailure
                 }
                 self.health.modelIssue = event
+                switch reason {
+                case "unsupported-action", "authorization", "quota-exceeded", "rate-limited", "content-filtered", "model-unavailable":
+                    self.health.lastFailureClass = reason
+                default: self.health.lastFailureClass = event.rawValue
+                }
                 self.suppressHistory = true
                 self.diagnosticTimeline.record(event)
                 self.note("ai-failure=\(reason)")
@@ -1525,8 +1619,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         execute(.playReference(reference), response: "Ставлю \(track.artist), \(track.title)", startsMusic: true)
     }
 
-    private func offerChoices(_ options: [CatalogTrack]) {
-        pendingCatalogChoice = (options, ProcessInfo.processInfo.systemUptime + Double(followUpSeconds) + 45)
+    private func offerChoices(_ options: [CatalogTrack], deadline: Double? = nil) {
+        pendingCatalogChoice = (options, deadline ?? (ProcessInfo.processInfo.systemUptime + Double(followUpSeconds) + 45), deadline != nil)
         let labels = options.enumerated().map { index, track in
             let sharedLabel = options.contains {
                 $0.trackID != track.trackID && $0.artist == track.artist && $0.title == track.title
@@ -1614,8 +1708,15 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     private func describeNowPlaying() -> String {
-        if let beforeDucking, let song = beforeDucking.song {
-            return beforeDucking.playing ? "Сейчас играет: \(song.artist), \(song.title)" : "На паузе: \(song.artist), \(song.title)"
+        if let live = router?.observePlayback() {
+            if live.reference == nil && live.song == nil && live.observation == "idle" { return VoiceLines.nothingPlaying }
+            guard live.confirmedMetadata, let song = live.song else { return "Пока уточняю, что играет." }
+            let wasPlaying = beforeDucking.map {
+                $0.generation == live.generation && $0.revision == live.revision && $0.reference == live.reference &&
+                $0.song == song && $0.mediaIdentity == live.mediaIdentity && $0.transport == live.transport && $0.playing
+            } ?? false
+            let playing = live.playing || (wasPlaying && !live.userPaused && diagnostics.ducking.hasPrefix("duckingMode=temporaryPause"))
+            return playing ? "Сейчас играет: \(song.artist), \(song.title)" : "На паузе: \(song.artist), \(song.title)"
         }
         guard let result = router?.perform(.status), case let .status(track?, playing, _) = result else {
             return VoiceLines.nothingPlaying

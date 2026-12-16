@@ -27,6 +27,10 @@ struct ThemeRefill {
     private var nextGeneration: [String] = []
     private var excludedArtist: String?
 
+    var hasArtistQuery: Bool {
+        artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) }
+    }
+
     var hasWork: Bool {
         !verifiedBacklog.isEmpty || !pending.isEmpty ||
             !nextGeneration.isEmpty || artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) }
@@ -40,6 +44,31 @@ struct ThemeRefill {
             let normalized = VoiceIntentParser.normalize($0)
             return normalized != excludedArtist && distinct.insert(normalized).inserted
         }
+    }
+
+    mutating func seedTrack(_ artist: String, credits: [String]) {
+        self = ThemeRefill()
+        var unique = Set<String>()
+        for name in credits + [artist] where artists.count < 8 {
+            if MusicSelection.safe(name, limit: 80), unique.insert(VoiceIntentParser.normalize(name)).inserted {
+                artists.append(name)
+            }
+        }
+    }
+
+    // Expand only through verified collaborations, never an unrelated starter list.
+    mutating func expandTrack(_ rows: [CatalogTrack], favorites: Set<String>, history: [String]) {
+        let recent = Set(history.map(VoiceIntentParser.normalize))
+        let preferred = Set(favorites.map(VoiceIntentParser.normalize))
+        var known = Set(artists.map(VoiceIntentParser.normalize))
+        let names = rows.filter { $0.automaticContent.kind.isAllowed }.flatMap { $0.creditedArtists }.filter {
+            MusicSelection.safe($0, limit: 80) && known.insert(VoiceIntentParser.normalize($0)).inserted
+        }
+        func score(_ name: String) -> Int {
+            let key = VoiceIntentParser.normalize(name)
+            return (preferred.contains(key) ? 2 : 0) - (recent.contains(key) ? 1 : 0)
+        }
+        artists.append(contentsOf: names.sorted { score($0) > score($1) }.prefix(max(0, 16 - artists.count)))
     }
 
     mutating func useOnlyArtist(_ artist: String) {

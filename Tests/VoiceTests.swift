@@ -281,13 +281,13 @@ final class VoiceCoordinatorTests: XCTestCase {
             let body = try XCTUnwrap(request.httpBody)
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
             messages.append(try XCTUnwrap(json["messages"] as? [[String: String]]))
-            let answer = messages.count == 2 ? "{oops" : #"{"kind":"answer","text":"BMW выпускает автомобили."}"#
+            let answer = messages.count == 2 ? "{oops" : "BMW выпускает автомобили."
             let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": answer]]]])
             return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil)))
         })
         settings.model = "vendor/test"
         settings.enabled = true
-        let questions = ["Расскажи про BMW", "А какая у них самая быстрая машина?", "А сколько она стоит?", "А что лучше, она или Mercedes?"]
+        let questions = ["Расскажи про BMW", "А какая у них самая быстрая машина?", "Сколько она стоит?", "А какие у неё конкуренты?", "А что лучше, она или Mercedes?"]
         let system = makeSystem(phrases: questions)
         system.coordinator.attachAI(settings)
         system.coordinator.start()
@@ -303,15 +303,16 @@ final class VoiceCoordinatorTests: XCTestCase {
             } else {
                 if i == 1 { XCTAssertEqual(system.synthesis.spoken.last, SpokenReply.retry) }
                 system.synthesis.finishNow()
-                if i < 3 { system.coordinator.start() }
+                if i + 1 < questions.count { system.coordinator.start() }
             }
         }
-        XCTAssertEqual(messages.count, 4)
+        XCTAssertEqual(messages.count, questions.count)
         let last = try XCTUnwrap(messages.last)
         XCTAssertTrue(last.contains { $0["content"] == questions[0] })
         XCTAssertTrue(last.contains { $0["content"] == "BMW выпускает автомобили." })
         XCTAssertFalse(last.contains { $0["content"] == SpokenReply.retry || $0["content"] == questions[1] })
         XCTAssertEqual(system.coordinator.healthSnapshot.modelIssue, .modelMalformed)
+        XCTAssertEqual(system.coordinator.healthSnapshot.responseFormat, .plain)
         XCTAssertTrue(system.router.commands.isEmpty)
     }
 
@@ -324,6 +325,75 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(SpokenReply.clean(action), SpokenReply.retry)
         XCTAssertNil(RouterAIProvider.planJSON(String(decoding: try JSONEncoder().encode(action), as: UTF8.self)))
         XCTAssertEqual(RouterAIProvider.planJSON(String(decoding: try JSONEncoder().encode(answer), as: UTF8.self)), answer)
+    }
+
+    func testNameAfterShortListeningWindowKeepsConversation() async {
+        let system = makeSystem(phrases: [])
+        system.coordinator.followUpSeconds = 1
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        system.coordinator.entertainmentCommand = { phrase, _ in phrase == "открой викторину" ? "Открываю" : nil }
+        system.speech.emitWake("Плюсик, открой викторину", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        let id = system.coordinator.diagnostics.conversationID
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.partyCapture == .followUp }
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        XCTAssertEqual(system.coordinator.partyCapture, .wakeReady)
+        system.speech.emitWake("Плюсик, что сейчас играет", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(system.coordinator.diagnostics.conversationID, id)
+        system.synthesis.finishNow()
+    }
+
+    func testLoadingNeverReportsPreviousTrack() async {
+        let system = makeSystem(phrases: ["Что сейчас играет?"])
+        system.router.observedPlayback = VoicePlaybackEvidence(song: SongKey(title: "Changes", artist: "2Pac", durationSeconds: 260), generation: 2, playing: true, confirmedMetadata: false)
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        XCTAssertFalse(system.coordinator.answer.contains("Changes"))
+        XCTAssertTrue(system.coordinator.answer.contains("уточняю"))
+        system.synthesis.finishNow()
+    }
+
+    func testChoiceNeverConsumesTransportOrRepeatsForStatus() async {
+        let system = makeSystem(phrases: ["Включи Eminem Lose Yourself", "Что сейчас играет?"])
+        system.router.resolution = .choices([CatalogTrack(albumID: 1, trackID: 1, title: "Lose Yourself", artist: "Eminem"),
+                                             CatalogTrack(albumID: 2, trackID: 2, title: "Lose Yourself", artist: "Eminem")])
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        XCTAssertTrue(system.coordinator.awaitingCatalogChoice)
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        XCTAssertFalse(system.coordinator.awaitingCatalogChoice)
+        XCTAssertEqual(system.coordinator.answer, VoiceLines.nothingPlaying)
+        system.synthesis.finishNow()
+    }
+
+    func testManualTrackInvalidatesVoiceOptionsAndReadsLatestEvidence() async {
+        let system = makeSystem(phrases: ["Включи Eminem Lose Yourself", "Что сейчас играет?"])
+        let rows = [1, 2].map { CatalogTrack(albumID: UInt64($0), trackID: UInt64($0), title: "Lose Yourself", artist: "Eminem") }
+        system.router.resolution = .choices(rows)
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertTrue(system.coordinator.answer.contains("вариант"))
+        system.coordinator.manualSelection()
+        XCTAssertFalse(system.coordinator.awaitingCatalogChoice)
+        system.router.observedPlayback = VoicePlaybackEvidence(song: SongKey(title: "Lose Yourself", artist: "Eminem", durationSeconds: 300), generation: 1, playing: true)
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.router.observedPlayback = VoicePlaybackEvidence(song: SongKey(title: "Changes", artist: "2Pac", durationSeconds: 260), generation: 2, playing: true)
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertTrue(system.coordinator.answer.contains("2Pac"))
+        XCTAssertTrue(system.coordinator.answer.contains("Changes"))
+        system.synthesis.finishNow()
     }
 
     func testArtistSelectionAndAlbumChoiceDispatchOnlyConfirmedRows() async {
@@ -352,6 +422,27 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(album.router.installed, [b])
         XCTAssertTrue(album.router.commands.contains { if case .startFlow = $0 { return true }; return false })
         album.synthesis.finishNow()
+    }
+
+    func testArtistResolutionBeyondAliasesAndLocalQuiz() async {
+        for name in ["Rihanna", "Sade", "A New Band"] {
+            let row = CatalogTrack(albumID: 5, trackID: 44, title: "Diamonds", artist: name)
+            XCTAssertEqual(VoiceIntentParser.voicedCatalogMatch(query: name, in: [row]), .artistSelection(name, [row]))
+        }
+        XCTAssertEqual(IntentRouter.route("Включи Рианну"), .local(.playQuery("rihanna")))
+        for query in ["Включи рэп нулевых", "Поставь что-нибудь из старого рэпа", "Включи что-нибудь похожее"] {
+            XCTAssertEqual(IntentRouter.route(query), .model(.musicWish))
+        }
+        let system = makeSystem(phrases: ["Плюсик, давай сыграем в викторину"])
+        system.coordinator.entertainmentCommand = { phrase, _ in
+            EntertainmentEngine.requestedGame(VoiceIntentParser.normalize(phrase)) == .quiz ? "Подготовка" : nil
+        }
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        XCTAssertEqual(system.coordinator.answer, "Подготовка")
+        XCTAssertTrue(system.router.commands.isEmpty)
+        system.synthesis.finishNow()
     }
 
     func testArtistAndAlbumRequireCatalogCredits() {
@@ -721,6 +812,19 @@ final class VoiceCoordinatorTests: XCTestCase {
         system.coordinator.setParty(enabled: true, foreground: false, module: .dictation)
         XCTAssertFalse(system.speech.wakeRunning)
         XCTAssertEqual(system.coordinator.partyCapture, .suspended)
+    }
+
+    func testSplitNameRollsBackWithoutExecuting() async {
+        let system = makeSystem(phrases: [])
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        await waitUntil { system.coordinator.partyCapture == .wakeReady }
+        system.speech.emitWake("Плюс ик", final: false)
+        await waitUntil { !system.router.duckTurns.isEmpty }
+        system.speech.emitWake("Плюс ик, следующий трек", final: true)
+        XCTAssertEqual(system.router.duckEnds, [true])
+        XCTAssertEqual(system.coordinator.healthSnapshot.rejections["split-name-unconfirmed"], 1)
+        XCTAssertTrue(system.router.commands.isEmpty)
     }
 
     func testFailedWakeStartupLeavesManualVoiceAvailable() async {

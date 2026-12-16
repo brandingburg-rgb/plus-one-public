@@ -27,7 +27,23 @@ enum SpeechRecognitionError: String, Error {
 /// The honest, copyable state of the speech layer. It contains no transcript.
 /// Tap-local meter. The callback never waits on the UI or retains audio.
 final class InputPulse: @unchecked Sendable {
+    struct Window: Encodable {
+        var backgroundRMS: Double?
+        var speechWindowRMS: Double?
+        var peakDBFS: Double?
+    }
+    private struct Bin {
+        var stamp = 0.0
+        var power = 0.0
+        var peak = 0.0
+    }
+    private var bins = Array(repeating: Bin(), count: 256)
+    private var index = 0
+
     struct Reading: Encodable {
+        var window: Window?
+        var sampleRate: Double?
+        var channels: UInt32?
         var buffers = 0
         var lastUptime: Double?
         var meanDB: Double?
@@ -39,12 +55,14 @@ final class InputPulse: @unchecked Sendable {
     private var reading = Reading()
     func sample(_ buffer: AVAudioPCMBuffer) {
         guard buffer.frameLength > 0 else { return }
+        var peak = 0.0
         var power: Double?
         if let first = buffer.floatChannelData?[0] {
             var total = 0.0
             var count = 0
-            for i in stride(from: 0, to: Int(buffer.frameLength), by: 16) {
+            for i in 0..<Int(buffer.frameLength) {
                 let value = Double(first[i * buffer.stride])
+                peak = max(peak, abs(value))
                 total += value * value
                 count += 1
             }
@@ -53,14 +71,38 @@ final class InputPulse: @unchecked Sendable {
         guard lock.try() else { return }
         defer { lock.unlock() }
         reading.buffers += 1
-        reading.lastUptime = ProcessInfo.processInfo.systemUptime
+        let now = ProcessInfo.processInfo.systemUptime
+        reading.lastUptime = now
+        reading.sampleRate = buffer.format.sampleRate
+        reading.channels = buffer.format.channelCount
+        if let power {
+            bins[index] = Bin(stamp: now, power: pow(10, power / 10), peak: peak)
+            index = (index + 1) % bins.count
+        }
         if let power { reading.meanDB = (reading.meanDB ?? power) * 0.9 + power * 0.1 }
     }
 
     func snapshot() -> Reading {
         lock.lock()
         defer { lock.unlock() }
-        return reading
+        var result = reading
+        guard let now = reading.lastUptime else { return result }
+        var recent = 0.0, baseline = 0.0, peak = 0.0
+        var count = 0, prior = 0
+        for bin in bins where bin.stamp > 0 && now - bin.stamp < 3 {
+            if now - bin.stamp < 1.2 {
+                recent += bin.power
+                count += 1
+                peak = max(peak, bin.peak)
+            } else {
+                baseline += bin.power
+                prior += 1
+            }
+        }
+        result.window = Window(backgroundRMS: prior > 0 ? 10 * log10(baseline / Double(prior)) : nil,
+                               speechWindowRMS: count > 0 ? 10 * log10(recent / Double(count)) : nil,
+                               peakDBFS: count > 0 ? 20 * log10(max(peak, 1e-5)) : nil)
+        return result
     }
 }
 
@@ -73,6 +115,8 @@ struct SpeechDiagnostics: Equatable {
     var mode = "—"
     var engineRunning = false
     var tapInstalled = false
+    var voiceProcessing: Bool?
+    var contextHints = false
     var recognitionTaskActive = false
     var endedAudio = false
     var lastError = "none"
@@ -198,7 +242,8 @@ final class SpeechRecognitionService: SpeechRecognizing {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        request.contextualStrings = ["Плюсик", "Эминем", "Eminem", "караоке"]
+        request.contextualStrings = ["Плюсик", "Эминем", "Eminem", "караоке", "Рианну", "Rihanna"]
+        diagnostics.contextHints = true
         request.requiresOnDeviceRecognition = onDevice
         if onDevice { request.taskHint = .dictation }
         self.request = request
@@ -209,6 +254,7 @@ final class SpeechRecognitionService: SpeechRecognizing {
         diagnostics.lastError = "none"
 
         let input = audioEngine.inputNode
+        diagnostics.voiceProcessing = input.isVoiceProcessingEnabled
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             cancel()
@@ -281,6 +327,8 @@ final class SpeechRecognitionService: SpeechRecognizing {
             })
             guard wakeID == id, !Task.isCancelled else { pipeline.stop(); throw CancellationError() }
             let input = audioEngine.inputNode
+            diagnostics.voiceProcessing = input.isVoiceProcessingEnabled
+            diagnostics.contextHints = pipeline.contextHints
             let hardware = input.outputFormat(forBus: 0)
             guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw SpeechRecognitionError.audioEngine }
             let sink = try pipeline.sink(hardware: hardware)
@@ -454,6 +502,8 @@ private final class LocalWakeTranscription {
         self.consume = consume
     }
 
+    private(set) var contextHints = false
+
     static func make(module: WakeWordModule) async throws -> LocalWakeTranscription {
         let modules: [any SpeechModule]
         let consume: (@escaping (WakeSegment) -> Void) async throws -> Void
@@ -487,8 +537,17 @@ private final class LocalWakeTranscription {
             throw SpeechRecognitionError.audioEngine
         }
         let analyzer = SpeechAnalyzer(modules: modules)
+        let pipeline = LocalWakeTranscription(analyzer: analyzer, format: format, consume: consume)
+        if module == .dictation {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = ["Плюсик", "Эй Плюсик", "Рианну", "Rihanna", "Эминем", "караоке"]
+            do {
+                try await analyzer.setContext(context)
+                pipeline.contextHints = true
+            } catch { try Task.checkCancellation() }
+        }
         try await analyzer.prepareToAnalyze(in: format)
-        return LocalWakeTranscription(analyzer: analyzer, format: format, consume: consume)
+        return pipeline
     }
 
     func sink(hardware: AVAudioFormat) throws -> WakePCMSink {

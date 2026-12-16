@@ -180,3 +180,12 @@ final class WakeWordTests: XCTestCase {
         XCTAssertEqual(mock.stopped, 1, "disabling must stop and release at once")
     }
 }
+
+final class WakeAddressHintTests: XCTestCase {
+    func testSplitNameCanDuckButNeverAuthorize() {
+        XCTAssertTrue(WakeWordGate.probableName("Эй, плюс ик, следующий трек"))
+        XCTAssertNil(WakeWordGate.addressedCommand("Плюс ик, следующий трек"))
+        XCTAssertFalse(WakeWordGate.probableName("плюс один"))
+        XCTAssertFalse(WakeWordGate.probableName("это плюс ик"))
+    }
+}
