@@ -1,3 +1,11 @@
+# 16.12.2026 · 10.6.7 (22) · локальная проверка
+
+Владелец частично принял build 21. Приняты плеер, Bluetooth, очередь, смена треков, базовые темы и уровни викторины. Остаются проблемы диалога и распознавания с музыкой. Сохранены 4ca3abd → 6908b69 → 086aff3. Новая ветка feature/v10.6.7-dialogue-track-flow, код d767fbe.
+
+На Windows node --test Tests/*.mjs 81/81, tree-sitter 26 Swift без синтаксических ошибок, git diff --check, Gitleaks staged и node bench/snapshot-check.mjs без находок. Добавлены 10 XCTest. По исходникам 197 unit и 18 UI, выполнение NOT VERIFIED. Платных запросов и новых зависимостей нет.
+
+gh repo view, gh api branches и gh run list подтвердили PUBLIC, удалённый build 21 на 4ca3abd, последний CI 49501469999 относился к build 21. Публикация локальных коммитов ранее отклонена автоматической проверкой. До явного разрешения владельца push, CI и IPA build 22 BLOCKED. Security Gate OPEN. [Проверка iPad](docs/V10_6_7_IPAD_RETEST.md).
+
 # 15.12.2026 · 10.6.6 (21) · кандидат для диагностики
 
 Владелец принял плеер build 20 (60d6b77), Bluetooth, интерфейс и восстановление громкости. Ветка feature/v10.6.6-voice-dialogue-quiz от f796d5f. Сборка 4ca3abd. [Единственный CI 49501469999](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49501469999) на macos-15-intel завершился failure. Unit 187/187, UI 17/18, всего 204/205 без пропусков. Release device успешен. На 36,55 с UI-тест прочитал Test A, на 41,30 с в записи уже Test Artist. До отправки запроса тест не дошёл. 6908b69 добавил ожидание точного значения, проверка на Xcode ожидает следующего разрешённого запуска. Приложение после CI не менялось.

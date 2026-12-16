@@ -1,3 +1,9 @@
+# Build 22 · health
+
+responseFormat отражает последний принятый формат plain, markdown или structured. modelIssue и lastFailureClass относятся к последней ошибке. Содержимое модели, аудио и распознанные реплики в эти поля не попадают.
+
+lastWindow сохраняет показатели первого канала в момент обнаружения кандидата. speechWindowRMS и peakDBFS вычислены за последние 1,2 с, backgroundRMS за предшествующие до 1,8 с. До 256 скалярных измерений буферов. Единицы dBFS, при отсутствии измерений поле опускается. Это смешанный сигнал с музыкой, чистого SNR нет. signal содержит формат и показатели текущего tap. inputPorts и outputPorts — типы портов без имён устройств. audioMode, voiceProcessing, contextHints, recognitionActive, recognitionMode, lastEnd, partialResults, afterSpeech, rejections описывают захват. duckRequestMs, duckStartedMs и duckResultMs отсчитываются от кандидата. Подтверждение относится к мосту плеера. calibrationTarget — добровольная серия из пяти обращений, calibrationConfirmed — разница подтверждений до завершения тестовой сессии. Возможны ложные срабатывания.
+
 # v10.6.6 · capture.health · схема 1
 
 Единственный JSON через «Сохранить диагностику в Файлы». Поле health дополнительно, прежний формат хранения timeline без изменений. Данные health относятся к текущему процессу. Экспортировать до перезапуска.

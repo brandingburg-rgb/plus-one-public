@@ -1,3 +1,11 @@
+# Передача 10.6.7 (22) · 16.12.2026
+
+Рабочий checkout .build/stage-c, ветка feature/v10.6.7-dialogue-track-flow от 086aff3, исполняемый код d767fbe. Последний коммит документации показывает git log -1. 6908b69 содержит ожидание полного значения в UI-тесте поиска. Не откатывать на публичный 4ca3abd. Сводка и статус публикации в PROJECT_STATUS.md.
+
+VoiceSessionCoordinator владеет голосовым ходом. RouterAIProvider выбирает режим по разрешённым действиям. Ответы проходят ActionValidator. EntertainmentEngine хранит выбор подготовки. Явное направление фиксируется на подтверждении PlayerAttempt в ContentView. QueueNavigation контролирует ожидающий старт, ThemeRefill ограничивает обход соисполнителей. WKWebView, аудиокатегория и хранилище лайков прежние.
+
+Сначала git status -sb, git log -4, node --test Tests/*.mjs и node bench/snapshot-check.mjs. При разрешённой публикации сверить SHA удалённой ветки и запустить gh workflow run ipad-ci.yml --ref feature/v10.6.7-dialogue-track-flow. Не запускать старую ветку. Для сборки использовать scripts/package-ipad.ps1 -ReleaseZip <zip> -OutputIpa <ipa> и локальный .build/validation/verify-66-ipa.mjs с аргументами локальный_IPA CI_IPA 10.6.7 22. До этого iPad и Xcode NOT VERIFIED. Решения и ограничения в docs/AI_HOST_BEHAVIOR.md, DIAGNOSTICS_SCHEMA.md, MUSIC_RECOMMENDATION_SPEC.md, LOCAL_TTS_FEASIBILITY.md. Не повторять кастинг и не менять дизайн.
+
 # 10.6.6 build 21 · 15.12.2026
 
 Ветка feature/v10.6.6-voice-dialogue-quiz. Принятый плеер 60d6b77, сборка 4ca3abd, затем только UI-тест 6908b69 и документация. Результаты, команды, контрольная сумма и ограничения в PROJECT_STATUS.md. Не повторять CI 49501469999 без разрешения. В следующем прогоне проверить полный сценарий landscape search после синхронизации значения поля.
