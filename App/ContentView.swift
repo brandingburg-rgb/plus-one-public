@@ -763,7 +763,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.6.7 · поиск",
+            "+ONE v10.9 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -4936,7 +4936,7 @@ struct KaraokeLineView: View {
             }
             .font(
                 .system(
-                    size: 30,
+                    size: 34,
                     weight: isCurrent ? .bold : .medium
                 )
             )
@@ -4959,7 +4959,7 @@ struct KaraokeLineView: View {
 
             if let translation, !translation.isEmpty {
                 Text(verbatim: translation)
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(translationColor)
                     .lineLimit(2)
                     .minimumScaleFactor(0.5)
@@ -5110,6 +5110,7 @@ private struct PlainLyricsView: View {
     let document: KaraokeDocument
     let translations: [Int: String]
     let translatePending: Bool
+    @State private var page = 0
 
     var body: some View {
 
@@ -5132,40 +5133,23 @@ private struct PlainLyricsView: View {
                 }
             }
 
+            let lines = document.plainLines
+            let start = min(page, max(0, lines.count - 1))
             ScrollView {
-
-                if translations.isEmpty {
-
-                    Text(verbatim: document.plain)
-                        .font(.system(size: 27))
-                        .lineSpacing(12)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
-                        .padding(32)
-
-                } else {
-
-                    VStack(spacing: 16) {
-                        ForEach(Array(document.plainLines.enumerated()), id: \.offset) { row in
-
-                            VStack(spacing: 6) {
-                                if !row.element.trimmingCharacters(in: .whitespaces).isEmpty {
-                                    Text(verbatim: row.element).font(.system(size: 27))
-                                }
-
-                                if let translation = translations[row.offset], !translation.isEmpty {
-                                    Text(verbatim: translation)
-                                        .font(.system(size: 19))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+                VStack(spacing: 16) {
+                    ForEach(start..<min(start + 3, lines.count), id: \.self) { index in
+                        Text(verbatim: lines[index]).font(.system(size: 28))
+                        if let translation = translations[index], !translation.isEmpty {
+                            Text(verbatim: translation).font(.system(size: 17)).foregroundStyle(.secondary)
                         }
                     }
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(32)
-                }
+                }.multilineTextAlignment(.center).frame(maxWidth: .infinity)
             }
+            HStack {
+                Button("Назад") { page = max(0, start - 3) }.disabled(start == 0)
+                Button("Далее") { page = start + 3 }.disabled(start + 3 >= lines.count)
+            }.buttonStyle(.bordered)
+            .onChange(of: lines) { _, _ in page = 0 }
         }
     }
 }
@@ -5414,7 +5398,12 @@ struct ContentView: View, MusicCommandHandling {
     @AppStorage(SpeechSynthesisService.voiceKey) private var selectedVoice = ""
     @AppStorage(SpeechSynthesisService.rateKey) private var speechRate = 1.0
     @AppStorage(SpeechSynthesisService.pitchKey) private var speechPitch = 1.0
-    @AppStorage("plusone.host.proactive") private var hostProactive = false
+    @State private var hostProactive = false
+    @State private var roster = EveningRoster.restore()
+    @State private var guestsOpen = false
+    @State private var historyOpen = false
+    @State private var reaction = "welcome"
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showPartyConsent = false
     @State private var showModelProbeConsent = false
     @State private var queueEndDecision = "—"
@@ -5458,17 +5447,12 @@ struct ContentView: View, MusicCommandHandling {
         in: .common
     ).autoconnect()
 
-    private let amber = Color(
-        red: 1,
-        green: 0.68,
-        blue: 0.38
-    )
-
-    private let wine = Color(
-        red: 0.13,
-        green: 0.075,
-        blue: 0.11
-    )
+    private let amber = OneDesign.Palette.accent
+    private let wine = OneDesign.Palette.background
+    private var companyArtists: Set<String> {
+        let liked = roster.guests.isEmpty || roster.guests.contains(where: \.memory) ? preferences.favoriteArtists : []
+        return liked.union(roster.artists(\.artists)).subtracting(roster.artists(\.excluded))
+    }
 
     private var currentSong: SongKey? {
 
@@ -5508,7 +5492,9 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func pruneExcludedReserve() {
+        let excluded = roster.artists(\.excluded)
         autoReserve.removeAll {
+            excluded.contains(MusicRecommender.normalize($0.artist ?? preferences.artist(for: $0.track))) ||
             preferences.isExcluded($0.track, title: $0.title, artist: $0.artist) ||
                 !CatalogContent.classify(type: $0.catalogType, title: $0.title, artist: $0.artist).kind.isAllowed
         }
@@ -5602,7 +5588,9 @@ struct ContentView: View, MusicCommandHandling {
             if content.source == "heuristic" { heuristic += 1 }
             return content.kind.isAllowed
         }
+        let excluded = roster.artists(\.excluded)
         let allowed = music.filter { candidate in
+            guard !excluded.contains(MusicRecommender.normalize(candidate.artist)) else { return false }
             guard let track = candidate.reference else { return false }
             return !preferences.isExcluded(track, title: candidate.title, artist: candidate.artist)
         }
@@ -5619,7 +5607,7 @@ struct ContentView: View, MusicCommandHandling {
             from: allowed,
             excluding: excludedReferences,
             recentArtists: leadArtists + playbackLog.recentArtists,
-            favoriteArtists: MusicPreferences.shared.favoriteArtists,
+            favoriteArtists: companyArtists,
             limit: target - autoReserve.count,
             queryArtist: queryArtist,
             dislikedIDs: preferences.dislikedIDs
@@ -5689,7 +5677,7 @@ struct ContentView: View, MusicCommandHandling {
         }
         let owner = UUID()
         themeOwner = owner
-        let query = flow.nextQuery(favorites: preferences.favoriteArtists, history: playbackLog.recentArtists)
+        let query = flow.nextQuery(favorites: companyArtists, history: playbackLog.recentArtists)
         flow.beginAttempt()
         flowReason = flow.intent?.rawValue ?? "refill"
         search.run(query, origin: .automatic, onResults: { items in
@@ -6027,8 +6015,9 @@ struct ContentView: View, MusicCommandHandling {
         }
         voiceRouter.onObserve = { [self] in self.voicePlaybackEvidence }
         voice.hostEnabled = hostProactive
+        voice.localMemory = { [self] in roster.recollection }
         voice.isGameActive = { [self] in
-            screen == .entertainment && (entertainment.phase == .playing || entertainment.phase == .finished)
+            screen == .karaoke || entertainment.phase == .playing || (screen == .entertainment && entertainment.phase == .finished)
         }
         voice.hostOpenGame = { [self] in
             screen = .entertainment
@@ -6069,7 +6058,8 @@ struct ContentView: View, MusicCommandHandling {
         switch command {
         case "повтори правила": return entertainment.game.rules
         case "повтори вопрос", "повтори последний вопрос":
-            return entertainment.card?.spokenQuestion ?? "Вопросов больше нет."
+            if entertainment.game == .charades { return entertainment.game.rules }
+            return entertainment.repeatableQuestion ?? "Вопросов больше нет."
         case "заверши игру", "закончи игру":
             entertainment.finish()
             return "Игра завершена."
@@ -6087,10 +6077,13 @@ struct ContentView: View, MusicCommandHandling {
         LocalBackup(schema: 1, queue: Array(musicQueue.tracks.prefix(300)).map(\.shareLink),
                     favorites: Array(preferences.backupFavorites.prefix(500)),
                     dislikes: Array(preferences.dislikedIDs.sorted().prefix(500)),
-                    duckingPercent: musicDuckingPercent, followUpSeconds: followUpSeconds, gamesFinished: gamesFinished)
+                    duckingPercent: musicDuckingPercent, followUpSeconds: followUpSeconds, gamesFinished: gamesFinished, profiles: roster.profiles)
     }
 
     private func importBackup(_ backup: LocalBackup) {
+        for guest in backup.profiles ?? [] where !roster.profiles.contains(where: { $0.id == guest.id }) {
+            roster.save(guest)
+        }
         editQueue { queue in
             for track in backup.queue.compactMap(YandexTrackReference.init) { queue.add(track) }
         }
@@ -6561,7 +6554,7 @@ struct ContentView: View, MusicCommandHandling {
             if selection.kind == .artist && confirmed.allSatisfy({ $0.matchesArtist(selection.label) }) {
                 themeRefill.useOnlyArtist(selection.label)
             } else if selection.kind != .album {
-                themeRefill.remember(confirmed, favorites: preferences.favoriteArtists)
+                themeRefill.remember(confirmed, favorites: companyArtists)
             }
             let used = Set(excludedReferences.map(\.trackID))
             themeRefill.verifiedBacklog = Array(confirmed.filter { !used.contains($0.trackID) }.prefix(40))
@@ -6660,7 +6653,7 @@ struct ContentView: View, MusicCommandHandling {
                     themeRefill.expandTrack(accepted.filter { row in
                         guard let ref = row.reference else { return false }
                         return !preferences.isExcluded(ref, title: row.title, artist: row.artist)
-                    }, favorites: preferences.favoriteArtists, history: playbackLog.recentArtists)
+                    }, favorites: companyArtists, history: playbackLog.recentArtists)
                 }
                 let added = buildReserve(from: accepted, target: trackSeed == nil ? SmartFlow.reserveTarget : min(SmartFlow.reserveTarget, autoReserve.count + 2))
                 if added > 0 {
@@ -6668,7 +6661,7 @@ struct ContentView: View, MusicCommandHandling {
                     let backlog = (trackSeed == nil ? [] : themeRefill.verifiedBacklog) + accepted
                     themeRefill.verifiedBacklog = Array(backlog.filter { !used.contains($0.trackID) }.prefix(40))
                     if case .candidate = query, activeMusicTheme?.kind != .artist {
-                        themeRefill.remember(accepted, favorites: preferences.favoriteArtists)
+                        themeRefill.remember(accepted, favorites: companyArtists)
                     }
                     flow.succeed()
                     flowReason = "theme-refilled"
@@ -6976,11 +6969,9 @@ struct ContentView: View, MusicCommandHandling {
 
         Button(action: action) {
 
-            Image(systemName: icon)
-
-                .font(
-                    primary ? .title2 : .title3
-                )
+            OneIcon(name: icon == "backward.end.fill" ? "previous" :
+                    icon == "forward.end.fill" ? "next" : icon == "pause.fill" ? "pause" : "play",
+                    size: primary ? 32 : 24, state: .active)
 
                 .frame(
                     width: primary ? 58 : 46,
@@ -6992,9 +6983,7 @@ struct ContentView: View, MusicCommandHandling {
                 )
 
                 .background(
-                    primary
-                        ? amber
-                        : Color.white.opacity(0.06),
+                    primary ? OneDesign.Palette.surfaceWine : Color.white.opacity(0.06),
                     in: Circle()
                 )
         }
@@ -7005,55 +6994,53 @@ struct ContentView: View, MusicCommandHandling {
 
     // MARK: - Local music visual
 
-    private var localVisual: some View {
+    private var cover: String {
+        let titles = ["MusicCoverNightDrive", "MusicCoverSummerNights", "MusicCoverNightParty", "MusicCoverOldSchool"]
+        let seed = currentSong?.title.utf8.reduce(0) { ($0 + Int($1)) % titles.count } ?? 1
+        return titles[seed]
+    }
 
-        RoundedRectangle(cornerRadius: 26)
-
-            .fill(
-                RadialGradient(
-                    colors: [
-                        amber.opacity(0.26),
-                        wine
-                    ],
-                    center: .center,
-                    startRadius: 5,
-                    endRadius: 130
-                )
-            )
-
-            .overlay {
-
-                VStack(spacing: 10) {
-
-                    Image(systemName: "plus.circle.fill")
-
-                        .font(
-                            .system(
-                                size: 76,
-                                weight: .bold
-                            )
-                        )
-
-                        .foregroundStyle(amber)
-
-                        .shadow(
-                            color: amber.opacity(0.4),
-                            radius: 16
-                        )
-
-                    Image(systemName: "waveform")
-
-                        .font(.title2)
-
-                        .foregroundStyle(
-                            amber.opacity(0.8)
-                        )
-                }
+    private var mascot: String {
+        if voice.captureEngineRunning && voice.isCapturing { return "listening" }
+        if voice.state == .thinking { return "thinking" }
+        if voice.state == .speaking && voice.diagnostics.synthesis.hasPrefix("started") {
+            return voice.answer.localizedCaseInsensitiveContains("тост") ? "toast" : "speaking"
+        }
+        if case .error = voice.state { return "confused" }
+        if !reaction.isEmpty { return reaction }
+        if screen == .entertainment { return entertainment.phase == .playing ? "host" : "party" }
+        if test.isPlaying {
+            switch cover {
+            case "MusicCoverNightParty": return "dancing"
+            case "MusicCoverOldSchool": return "dj"
+            default: return "music"
             }
+        }
+        return "idle"
+    }
 
-            .frame(maxWidth: 170, maxHeight: 170)
-            .clipped()
-            .accessibilityHidden(true)
+    private var sceneBackdrop: some View {
+        let name = screen == .karaoke ? "background-karaoke" :
+            (screen == .entertainment ? "background-entertainment" : (test.isPlaying ? cover : "background-music"))
+        return wine.overlay {
+            GeometryReader { size in
+                Image(name).resizable().scaledToFill()
+                    .frame(width: size.size.width, height: size.size.height)
+                    .clipped().opacity(screen == .karaoke ? 0.14 : 0.31)
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private func endEvening() {
+        wakeWord.setEnabled(false)
+        hostProactive = false
+        voice.finishEvening()
+        roster.end()
+        entertainment = EntertainmentEngine()
+        screen = .music
+        clearSearchField()
+        test.showOriginal = false
+        reaction = "goodbye"
     }
 
     // MARK: - Favorite button
@@ -7065,15 +7052,8 @@ struct ContentView: View, MusicCommandHandling {
 
         } label: {
 
-            Image(
-                systemName:
-                    currentPreference == .liked
-                        ? "heart.fill"
-                        : "heart"
-            )
-
-            .font(.title2)
-            .foregroundStyle(amber)
+            OneIcon(name: currentPreference == .liked ? "heart-fill" : "heart", size: 28,
+                    state: currentPreference == .liked ? .active : .normal)
             .frame(width: 44, height: 44)
         }
 
@@ -7132,11 +7112,13 @@ struct ContentView: View, MusicCommandHandling {
 
     private var plusikArea: some View {
         VStack(spacing: 6) {
-            Text("Плюсик")
-                .font(.headline)
-                .foregroundStyle(amber)
+            Text("Плюсик").oneType(.control).foregroundStyle(amber)
+            SceneArt(name: "mascot_" + mascot)
+                .frame(maxHeight: 280).layoutPriority(-1)
+                .shadow(color: amber.opacity(0.24), radius: 14)
 
-            Text(voice.state.isBusy || !wakeWord.enabled ? voice.state.label : voice.partyCapture.label)
+            Text(voice.captureEngineRunning && voice.isCapturing ? "● Запись" :
+                 (voice.state.isBusy || !wakeWord.enabled ? voice.state.label : voice.partyCapture.label))
                 .lineLimit(2)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -7155,7 +7137,7 @@ struct ContentView: View, MusicCommandHandling {
                 .accessibilityLabel(voice.buttonLabel)
                 .accessibilityIdentifier("voice.button")
             }
-            .frame(height: 76)
+            .frame(height: 66)
 
             if !voice.recognizedText.isEmpty {
                 Text(voice.recognizedText)
@@ -7172,20 +7154,22 @@ struct ContentView: View, MusicCommandHandling {
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
+                    .padding(8)
+                    .background(OneDesign.Palette.surfaceWine, in: RoundedRectangle(cornerRadius: 16))
                     .accessibilityIdentifier("voice.answer")
+                    .id(displayedReply).transition(.opacity)
             }
 
-            Spacer(minLength: 0)
         }
-        .padding(10)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: displayedReply)
+        .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 16))
     }
 
     private var musicPlayerContent: some View {
         VStack(spacing: 6) {
             Spacer(minLength: 0)
-            localVisual.layoutPriority(-1)
+
             HStack(spacing: 12) {
                 Text(
                     test.snapshot?.track ??
@@ -7195,8 +7179,8 @@ struct ContentView: View, MusicCommandHandling {
                             : "Загрузка…"
                     )
                 )
-                .font(.largeTitle.bold())
-                .lineLimit(1)
+                .oneType(.trackTitle).minimumScaleFactor(0.55)
+                .lineLimit(2)
                 likeButton
                 dislikeButton
             }
@@ -7244,7 +7228,15 @@ struct ContentView: View, MusicCommandHandling {
                     }
                 } else {
                     HStack(spacing: 0) {
+                        if wide && proxy.size.height >= 400 {
+                            SceneArt(name: cover).clipShape(RoundedRectangle(cornerRadius: 22))
+                                .frame(width: proxy.size.width * 0.25)
+                                .padding(.leading, 16)
+                        }
                         VStack(spacing: 8) {
+                            if !wide || proxy.size.height < 400 {
+                                SceneArt(name: cover).frame(maxHeight: proxy.size.height * 0.32).layoutPriority(-1)
+                            }
                             musicPlayerContent
                             playerControls.fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                             compactVolume.layoutPriority(1)
@@ -7266,12 +7258,11 @@ struct ContentView: View, MusicCommandHandling {
                             .layoutPriority(1)
                             .padding(.horizontal, 10)
                         }
-                            .frame(width: wide ? proxy.size.width * 0.28 : proxy.size.width * 0.42)
+                            .frame(width: wide ? proxy.size.width * 0.29 : proxy.size.width * 0.39)
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(wine)
             // A simultaneous tap on empty space closes the keyboard without
             // swallowing taps on the mic button, the lyrics or any control, and
             // without clearing the visible results.
@@ -7284,7 +7275,6 @@ struct ContentView: View, MusicCommandHandling {
             maxWidth: .infinity,
             maxHeight: .infinity
         )
-        .background(wine)
     }
 
     /// The compact system volume control. It is the standard MPVolumeView, so it
@@ -7566,7 +7556,6 @@ struct ContentView: View, MusicCommandHandling {
             maxHeight: .infinity
         )
 
-        .background(wine)
     }
 
     // MARK: - Shared playback controls
@@ -7677,10 +7666,10 @@ struct ContentView: View, MusicCommandHandling {
 
                     HStack(spacing: 8) {
 
-                        Image(systemName: tab.icon)
+                        OneIcon(name: tab == .music ? "music" : tab == .karaoke ? "karaoke" : "games", size: 26, state: screen == tab ? .active : .off)
 
                         Text(tab.rawValue)
-                            .font(.headline)
+                            .oneType(.control)
                     }
 
                     .foregroundStyle(
@@ -7702,6 +7691,7 @@ struct ContentView: View, MusicCommandHandling {
                             cornerRadius: 14
                         )
                     )
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(screen == tab ? amber : OneDesign.Palette.border))
                     .contentShape(Rectangle())
                 }
 
@@ -7717,27 +7707,41 @@ struct ContentView: View, MusicCommandHandling {
 
         HStack {
 
-            Text("+ONE / WebKit v10.6.7")
-
-                .font(.headline.italic())
-
-                .foregroundStyle(amber)
-
-            Spacer()
+            Image("BrandLogo").resizable().scaledToFit().frame(maxWidth: 122, maxHeight: 48)
+                .shadow(color: amber.opacity(0.25), radius: 8)
+                .accessibilityLabel("+ONE 10.9")
+            Button { guestsOpen = true } label: {
+                HStack(spacing: -9) {
+                    ForEach(roster.guests.prefix(3)) { guest in
+                        GuestBadge(guest: guest, photo: roster.photos[guest.id])
+                    }
+                    Image(systemName: "person.badge.plus").frame(width: 44, height: 44)
+                }
+            }.accessibilityLabel("Гости").accessibilityIdentifier("evening.guests")
+            if !roster.active {
+                Button("Начать вечер") {
+                    roster.active = true
+                    reaction = "welcome"
+                    if !test.isPlaying && screen == .music { perform(.resume) }
+                }.buttonStyle(.bordered)
+            }
+            Spacer(minLength: 0)
+            Button { historyOpen = true } label: {
+                OneIcon(name: "history").frame(width: 44, height: 44)
+            }.accessibilityLabel("История")
+            Button { musicPanel = .queue; showsMusicPanel = true } label: {
+                OneIcon(name: "queue").frame(width: 44, height: 44)
+            }.accessibilityLabel("Очередь").accessibilityIdentifier("topbar.queue")
 
             Button(action: toggleVoice) {
-                Image(systemName: voice.state.isBusy ? "mic.slash.fill" : "mic.fill")
-                    .font(.title2)
-                    .padding(6)
-                    .foregroundStyle(voice.state.isBusy ? wine : amber)
+                OneIcon(name: voice.state.isBusy ? "mic-off" : "mic", size: 28,
+                        state: voice.captureEngineRunning ? .active : .normal)
+                    .frame(width: 44, height: 44)
             }
             .accessibilityLabel(voice.buttonLabel)
             .accessibilityIdentifier("topbar.voice")
 
-            Text(playbackStatus)
 
-            .font(.caption)
-            .foregroundStyle(.secondary)
 
             if wakeWord.enabled {
                 Label(voice.state.isBusy ? voice.state.label : voice.partyCapture.label,
@@ -7764,9 +7768,7 @@ struct ContentView: View, MusicCommandHandling {
                 musicPanel = .settings
                 showsMusicPanel = true
             } label: {
-                Image(systemName: "gearshape")
-                    .font(.title2)
-                    .padding(6)
+                OneIcon(name: "settings").frame(width: 44, height: 44)
             }
             .foregroundStyle(amber)
             .accessibilityLabel("Настройки")
@@ -8019,7 +8021,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.6.7 · воспроизведение",
+            "+ONE v10.9 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -8073,7 +8075,7 @@ struct ContentView: View, MusicCommandHandling {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.6.7",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.9",
             build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "22",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
@@ -8339,11 +8341,21 @@ struct ContentView: View, MusicCommandHandling {
             case .karaoke:
                 karaokeScreen
             case .entertainment:
-                EntertainmentView(engine: $entertainment, speak: voice.presentGameSpeech,
+                VStack(spacing: 4) {
+                    HStack {
+                        SceneArt(name: "mascot_" + mascot).frame(width: 66, height: 66)
+                        Text(currentSong?.title ?? "Музыка").lineLimit(1).oneType(.metadata)
+                        Spacer()
+                        controlButton(test.isPlaying ? "pause.fill" : "play.fill", test.isPlaying ? "Пауза" : "Воспроизвести") {
+                            if test.isPlaying { perform(.pause) } else { perform(.resume) }
+                        }
+                        controlButton("forward.end.fill", "Следующий трек") { perform(.next) }
+                    }.padding(.horizontal)
+                    EntertainmentView(engine: $entertainment, speak: voice.presentGameSpeech,
                                   stopVoice: voice.stopGameSpeech, voiceBusy: { voice.state.isBusy },
                                   waitingForAnswer: voice.waitingForGameAnswer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(wine)
+                }
             }
         }
     }
@@ -8387,6 +8399,9 @@ struct ContentView: View, MusicCommandHandling {
                     )
                     .opacity(showSearchPreview && !test.showOriginal && screen == .music ? 0 : 1)
 
+                if !test.showOriginal && !(screen == .music && showSearchPreview) {
+                    sceneBackdrop
+                }
                 selectedScreen
             }
 
@@ -8427,6 +8442,25 @@ struct ContentView: View, MusicCommandHandling {
 
         .ignoresSafeArea(.keyboard, edges: .bottom)
 
+        .sheet(isPresented: $guestsOpen) {
+            EveningPanel(roster: $roster, host: $hostProactive, end: endEvening)
+        }
+        .sheet(isPresented: $historyOpen) {
+            NavigationStack {
+                List {
+                    if playbackLog.recent.isEmpty { Text("История пока пуста") }
+                    ForEach(Array(playbackLog.recent.reversed()), id: \.shareLink) { track in
+                        let title = preferences.title(for: track)
+                        Button(title.isEmpty ? "Трек \(track.trackID)" : "\(preferences.artist(for: track)) — \(title)") {
+                            historyOpen = false
+                            perform(.playReference(track))
+                        }
+                    }
+                }
+                .navigationTitle("История")
+                .toolbar { Button("Готово") { historyOpen = false } }
+            }
+        }
         .sheet(isPresented: $showsMusicPanel) {
             musicPanelContent
         }
@@ -8449,11 +8483,34 @@ struct ContentView: View, MusicCommandHandling {
     private var playbackObservers: some View {
         playerLayout
         .frame(maxHeight: playerHeightLimit)
+        .foregroundStyle(OneDesign.Palette.textPrimary)
+        .oneType(.body)
+        .onChange(of: guestsOpen) { _, open in
+            if !open { pruneExcludedReserve() }
+        }
+        .onChange(of: roster.profiles) { _, _ in roster.persist() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !voice.state.isBusy && screen == .music { reaction = "welcome" }
+        }
+        .onChange(of: screen) { _, next in
+            reaction = ""
+            if next != .music { voice.dismissOffer() }
+            if next == .karaoke { searchFocused = false; test.showOriginal = false }
+        }
+        .onChange(of: entertainment.selection) { _, value in
+            if let value { reaction = value == entertainment.card?.correct ? "laughing" : "surprised" }
+        }
+        .task(id: reaction) {
+            guard !reaction.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(1600))
+            if !Task.isCancelled { reaction = "" }
+        }
         .onChange(of: test.isPlaying) { _, playing in
             if playing { recoveryNotice = nil }
         }
         .onChange(of: quizLevel, initial: true) { _, level in test.updateQuizLevel(level) }
         .onChange(of: entertainment.phase) { previous, next in
+            if next == .playing { voice.dismissOffer() }
             if previous == .playing, next == .finished { gamesFinished = min(100_000, gamesFinished + 1) }
         }
         .onChange(of: test.snapshotSequence) { _, _ in observeMusicDucking() }

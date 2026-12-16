@@ -11,6 +11,7 @@ struct LocalBackup: Codable, Equatable {
     let duckingPercent: Int
     let followUpSeconds: Int
     let gamesFinished: Int
+    var profiles: [EveningGuest]? = nil
 
     enum Invalid: Error { case size, schema, data }
 
@@ -18,7 +19,10 @@ struct LocalBackup: Codable, Equatable {
         guard data.count <= limit else { throw Invalid.size }
         let names = Set(["schema", "queue", "favorites", "dislikes", "duckingPercent", "followUpSeconds", "gamesFinished"])
         guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(fields.keys) == names else { throw Invalid.schema }
+              Set(fields.keys) == names || Set(fields.keys) == names.union(["profiles"]) else { throw Invalid.schema }
+        if let raw = fields["profiles"] {
+            guard let list = raw as? [[String: Any]], list.allSatisfy({ Set($0.keys) == EveningGuest.fields }) else { throw Invalid.schema }
+        }
         let value = try JSONDecoder().decode(Self.self, from: data)
         try value.validate()
         return value
@@ -34,6 +38,7 @@ struct LocalBackup: Codable, Equatable {
     }
 
     private func validate() throws {
+        guard EveningRoster.valid(profiles ?? []) else { throw Invalid.data }
         guard schema == 1 else { throw Invalid.schema }
         guard queue.count <= 300, favorites.count <= 500, dislikes.count <= 500,
               (10...40).contains(duckingPercent), duckingPercent.isMultiple(of: 5),
@@ -94,6 +99,7 @@ struct LocalBackupView: View {
     let apply: (LocalBackup) -> Void
     @State private var document: BackupDocument?
     @State private var candidate: LocalBackup?
+    @State private var includeProfiles = false
     @State private var exporting = false
     @State private var importing = false
     @State private var confirming = false
@@ -102,9 +108,12 @@ struct LocalBackupView: View {
     var body: some View {
         Form {
             Section("Копия +ONE") {
+                Toggle("Включить профили и память в открытый JSON без фото", isOn: $includeProfiles)
                 Button("Экспортировать JSON") {
                     do {
-                        document = BackupDocument(data: try snapshot().encode())
+                        var copy = snapshot()
+                        if !includeProfiles { copy.profiles = nil }
+                        document = BackupDocument(data: try copy.encode())
                         exporting = true
                     } catch { message = "Не удалось подготовить копию. Проверь размер очереди и настроек." }
                 }
@@ -134,7 +143,7 @@ struct LocalBackupView: View {
             }
             Button("Отмена", role: .cancel) { candidate = nil }
         } message: {
-            Text("Очередь и музыкальные предпочтения объединятся. Настройки разговора заменятся настройками из копии.")
+            Text("Очередь и музыкальные предпочтения объединятся. Настройки разговора заменятся настройками из копии. Профили из файла добавятся без замены существующих.")
         }
     }
 }

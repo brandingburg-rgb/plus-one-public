@@ -3,6 +3,56 @@ import XCTest
 @testable import PlusOne
 
 final class EntertainmentTests: XCTestCase {
+    func testEveningStorageAndWithdrawal() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var party = EveningRoster()
+        party.add()
+        party.add()
+        XCTAssertEqual(party.guests.map(\.name), ["Гость 1", "Гость 2"])
+        var guest = try XCTUnwrap(party.current)
+        guest.artists = "Aurora, Friday"
+        guest.note = "Только на вечер"
+        party.save(guest)
+        XCTAssertTrue(party.profiles[0].artists.isEmpty)
+        guest.memory = true
+        party.save(guest)
+        party.photos[guest.id] = Data([1])
+        party.end()
+        XCTAssertTrue(party.guests.isEmpty && party.photos.isEmpty && !party.active)
+        party.persist(defaults)
+        var restored = EveningRoster.restore(defaults)
+        XCTAssertEqual(restored.profiles, [guest])
+        XCTAssertTrue(restored.guests.isEmpty)
+        restored.join(guest)
+        XCTAssertTrue(restored.artists(\.artists).contains(MusicRecommender.normalize("Friday")))
+        guest.memory = false
+        restored.save(guest)
+        restored.persist(defaults)
+        XCTAssertEqual(EveningRoster.restore(defaults).profiles[0].note, "")
+    }
+
+    func testProfileBackupRejectsDuplicatesAndDisabledMemoryData() throws {
+        var guest = EveningGuest(name: "Гость 1", artists: "Friday", memory: true)
+        var backup = LocalBackup(schema: 1, queue: [], favorites: [], dislikes: [], duckingPercent: 15,
+                                 followUpSeconds: 10, gamesFinished: 0, profiles: [guest])
+        XCTAssertEqual(try LocalBackup.decode(backup.encode()), backup)
+        backup.profiles = [guest, guest]
+        XCTAssertThrowsError(try backup.encode())
+        guest.memory = false
+        backup.profiles = [guest]
+        XCTAssertThrowsError(try backup.encode())
+    }
+
+    func testCharadesNeverRepeatsSecret() {
+        var game = EntertainmentEngine()
+        game.start(.charades, category: 0, people: 2)
+        game.reveal()
+        XCTAssertNotNil(game.card)
+        XCTAssertNil(game.repeatableQuestion)
+    }
+
     func testQuizNavigationDoesNotStartOrResetGame() {
         var engine = EntertainmentEngine()
         engine.setupGame = .charades

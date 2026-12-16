@@ -148,6 +148,10 @@ struct EntertainmentEngine {
 
     var player: Int { scores.isEmpty ? 0 : turn % scores.count }
     var card: PartyCard? { deck.indices.contains(turn) ? deck[turn] : nil }
+    var repeatableQuestion: String? {
+        guard phase == .playing, game != .charades else { return nil }
+        return card?.spokenQuestion
+    }
     var question: Question? {
         roundComplete ? nil : activeQuestion
     }
@@ -286,13 +290,13 @@ struct EntertainmentView: View {
         }
         .task(id: engine.roundComplete && automaticAdvance ? engine.activeQuestion : nil) {
             guard engine.roundComplete, automaticAdvance, let question = engine.activeQuestion else { return }
-            for _ in 0..<80 {
-                if !voiceBusy() { break }
+            while voiceBusy() {
                 try? await Task.sleep(for: .milliseconds(150))
                 guard !Task.isCancelled else { return }
             }
             try? await Task.sleep(for: .milliseconds(2300))
             guard !Task.isCancelled, engine.activeQuestion == question, engine.roundComplete else { return }
+            guard !voiceBusy() else { return }
             advanceRound()
         }
     }

@@ -9,6 +9,7 @@
 // and the kind of match.
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { MANIFEST_NAME, isAllowedPath, scrubLocalPaths, TEXT_EXTENSIONS, MARKER_NAME } from './snapshot-policy.mjs';
@@ -126,6 +127,14 @@ export function scanFile(path, relPath = path) {
   }
   let text = '';
   try {
+    if (relPath === 'App/GoogleSans.ttf') {
+      const bytes = readFileSync(path);
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      if (digest === 'd0a87d835a944b8b40d0e82a5651bb59ab97b936a2aeed5946eb57e7b2a3a90a') {
+        return { binary: true, size: bytes.length, findings: pathFindings };
+      }
+      pathFindings.push({kind: 'unexpected-font', line: 1});
+    }
     text = readFileSync(path, 'utf8');
   } catch {
     return { binary: true, size: 0, findings: pathFindings, readError: true };
@@ -134,6 +143,10 @@ export function scanFile(path, relPath = path) {
   // finding, so the check matches the built snapshot byte for byte.
   let scanned = text;
   if (TEXT_EXTENSIONS.has(ext)) scanned = scrubLocalPaths(text);
+  // Only the Apple scale suffix on a catalog PNG filename resembles an email.
+  if (/^App\/Assets\.xcassets\/[\w-]+\.imageset\/Contents\.json$/.test(relPath)) {
+    scanned = scanned.replace(/("filename"\s*:\s*"[\w-]+)@([123]x\.png")/g, '$1-$2');
+  }
   return { binary: false, size: text.length, findings: [...pathFindings, ...scanText(scanned)] };
 }
 

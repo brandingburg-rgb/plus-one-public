@@ -850,7 +850,10 @@ final class VoiceCoordinatorTests: XCTestCase {
         system.synthesis.finishNow()
         await waitUntil { !system.coordinator.state.isBusy }
         let spoken = system.synthesis.spoken.count
+        system.coordinator.setParty(enabled: false, foreground: false, module: .none)
+        system.coordinator.setParty(enabled: false, foreground: true, module: .none)
         system.coordinator.offerHostMoment()
+        try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(system.synthesis.spoken.count, spoken)
         system.coordinator.setParty(enabled: false, foreground: false, module: .none)
     }

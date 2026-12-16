@@ -21,6 +21,22 @@ final class PlusOneUITests: XCTestCase {
         add(attachment)
     }
 
+    func testEveningGuestsDoNotResetPlayback() {
+        let app = launch()
+        XCTAssertTrue(app.staticTexts["Тестовый трек A"].waitForExistence(timeout: 10))
+        let queue = app.buttons["music.upNext"].label
+        app.buttons["evening.guests"].tap()
+        let add = app.buttons["guest.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 6))
+        add.tap()
+        add.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Гость 2")).firstMatch.exists)
+        app.buttons["Готово"].tap()
+        XCTAssertTrue(app.buttons["Пауза"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["music.upNext"].label, queue)
+        XCTAssertTrue(app.staticTexts["Тестовый трек A"].exists)
+    }
+
     func testTransportFitsBothOrientationsAndShortWindow() {
         let app = XCUIApplication()
         app.launchArguments = ["--mock-playback", "--short-player"]

@@ -313,7 +313,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.6.7 · голос",
+            "+ONE v10.9 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -508,9 +508,11 @@ final class VoiceSessionCoordinator: ObservableObject {
     /// and configurable so tests need not wait out the real delay.
     var hostPauseSeconds: Double = 12
     /// Best-effort check for an active party game, injected by the UI layer.
+    var localMemory: (() -> String)?
     var isGameActive: (() -> Bool)?
     /// Opens the quiz for an accepted game offer; injected by the UI layer.
     var hostOpenGame: (() -> String?)?
+    private var lastSubject = ""
     private var evening = EveningContext()
     private var hostOffered = false
     private var hostDeclined = false
@@ -624,7 +626,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         guard changed else { return }
         if !enabled || !foreground {
             clearConversation()
-            forgetEvening()
+            hostTimer?.cancel()
+            hostPending = nil
             suspendWake()
             if state.isBusy, wasEnabled {
                 endTurn(reason: enabled ? "app-inactive" : "party-disabled", allowResume: !enabled)
@@ -654,9 +657,6 @@ final class VoiceSessionCoordinator: ObservableObject {
     private func renewConversation(now: Double) {
         if now >= conversationDeadline {
             clearConversation()
-            // A lapsed window is the end of an evening: forget the evening's
-            // topics and let the host offer again next time.
-            forgetEvening()
         }
         if now >= modelDeadline {
             modelDeadline = now + 120
@@ -665,11 +665,22 @@ final class VoiceSessionCoordinator: ObservableObject {
         conversationDeadline = now + 120
     }
 
-    /// The evening lasts as long as the conversation window. Forgetting it here
-    /// is what keeps the context bounded to "this evening" and lets the host
-    /// offer once more the next time the person comes back. A still-pending
-    /// invitation is kept: it is answered, or lapses on its own deadline.
-    private func forgetEvening() {
+    func dismissOffer() {
+        hostTimer?.cancel()
+        guard hostPending != nil else { return }
+        hostPending = nil
+        if !isCapturing { endTurn(reason: "offer-dismissed", allowResume: true, keepContext: true) }
+    }
+
+    func finishEvening() {
+        hostEnabled = false
+        partyEnabled = false
+        suspendWake()
+        endTurn(reason: "evening-ended", allowResume: true)
+        clearConversation()
+        recognizedText = ""
+        answer = ""
+        lastSubject = ""
         evening = EveningContext()
         hostOffered = false
         hostDeclined = false
@@ -857,6 +868,7 @@ final class VoiceSessionCoordinator: ObservableObject {
             guard let self, self.sessionID == id, !Task.isCancelled else { return }
             await self.quietMusic()
             guard self.sessionID == id, !Task.isCancelled else { return }
+            if self.isGameActive?() == true || !self.hostEnabled { self.dismissOffer(); return }
             self.speak(offer.line)
         }
     }
@@ -1461,6 +1473,11 @@ final class VoiceSessionCoordinator: ObservableObject {
     private func processPhrase(_ text: String) {
         mark("routingStartedMs")
         detailed = ["подробно", "подробнее", "развернуто"].contains { VoiceIntentParser.normalize(text).contains($0) }
+        if VoiceIntentParser.normalize(text) == "что ты обо мне помнишь", let localMemory {
+            suppressHistory = true
+            speak(localMemory())
+            return
+        }
         evening.record(person: text)
         if let offer = hostPending {
             let normalized = VoiceIntentParser.normalize(text)
@@ -1580,7 +1597,12 @@ final class VoiceSessionCoordinator: ObservableObject {
             ["поставь ", "включи ", "добавь "].contains(where: normalized.hasPrefix) {
             allowed.formUnion([.playQuery, .queueQuery])
         }
-        let context = conversation
+        var promptContext = conversation
+        let continuation = ["а ", "у них ", "какая у них ", "расскажи подробнее", "подробнее"].contains(where: normalized.hasPrefix)
+        if continuation && !lastSubject.isEmpty && !promptContext.turns.contains(where: { $0.text == lastSubject }) {
+            promptContext.turns.insert(ConversationTurn(role: .person, text: lastSubject), at: 0)
+        }
+        let context = promptContext
         commandTask = Task { [weak self] in
             let outcome = await aiHost.handle(text, context: context, allowed: allowed)
             guard let self, self.sessionID == id, !Task.isCancelled else { return }
@@ -1599,6 +1621,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                     self.continueAfterAnswer = true
                     self.expectsShortReply = action.kind == .clarify || value.hasSuffix("?")
                     let reply = SpokenReply.clean(value, brief: !self.detailed)
+                    if !continuation && reply != SpokenReply.retry { self.lastSubject = String(text.prefix(140)) }
                     self.suppressHistory = true
                     if reply == SpokenReply.retry {
                         self.conversation = context
