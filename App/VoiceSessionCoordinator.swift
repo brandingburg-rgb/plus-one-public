@@ -868,7 +868,10 @@ final class VoiceSessionCoordinator: ObservableObject {
             guard let self, self.sessionID == id, !Task.isCancelled else { return }
             await self.quietMusic()
             guard self.sessionID == id, !Task.isCancelled else { return }
-            if self.isGameActive?() == true || !self.hostEnabled { self.dismissOffer(); return }
+            if self.isGameActive?() == true || !self.hostEnabled || !self.foreground || self.hostPending == nil {
+                self.endTurn(reason: "offer-expired", allowResume: true, keepContext: true)
+                return
+            }
             self.speak(offer.line)
         }
     }

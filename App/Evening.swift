@@ -137,6 +137,7 @@ struct EveningPanel: View {
                     }
                 }
                 Toggle("Ведущий вечера", isOn: $host)
+                    .onChange(of: host) { _, enabled in if enabled { roster.active = true } }
                 if roster.active {
                     Button("Завершить вечер", role: .destructive) { end(); dismiss() }
                 }
@@ -187,7 +188,12 @@ struct EveningPanel: View {
                 Toggle("Память на этом iPad", isOn: Binding(get: { guest.memory }, set: { enabled in
                     var updated = guest
                     updated.memory = enabled
-                    if !enabled { updated = updated.permanent; roster.save(updated) }
+                    if !enabled {
+                        updated = updated.permanent
+                        if let index = roster.profiles.firstIndex(where: { $0.id == guest.id }) {
+                            roster.profiles[index] = EveningGuest(id: guest.id, name: roster.profiles[index].name, avatar: roster.profiles[index].avatar)
+                        }
+                    }
                     binding.wrappedValue = updated
                 }))
                 if guest.memory { TextField("Воспоминание или итог", text: binding.note, axis: .vertical) }

@@ -7722,7 +7722,7 @@ struct ContentView: View, MusicCommandHandling {
                 Button("Начать вечер") {
                     roster.active = true
                     reaction = "welcome"
-                    if !test.isPlaying && screen == .music { perform(.resume) }
+                    if !test.isPlaying && screen == .music && flow.intent == nil && queueNavigation.pending == nil { handlePlayButton() }
                 }.buttonStyle(.bordered)
             }
             Spacer(minLength: 0)
@@ -8347,7 +8347,7 @@ struct ContentView: View, MusicCommandHandling {
                         Text(currentSong?.title ?? "Музыка").lineLimit(1).oneType(.metadata)
                         Spacer()
                         controlButton(test.isPlaying ? "pause.fill" : "play.fill", test.isPlaying ? "Пауза" : "Воспроизвести") {
-                            if test.isPlaying { perform(.pause) } else { perform(.resume) }
+                            handlePlayButton()
                         }
                         controlButton("forward.end.fill", "Следующий трек") { perform(.next) }
                     }.padding(.horizontal)
@@ -8485,6 +8485,9 @@ struct ContentView: View, MusicCommandHandling {
         .frame(maxHeight: playerHeightLimit)
         .foregroundStyle(OneDesign.Palette.textPrimary)
         .oneType(.body)
+        .onChange(of: voice.state.isBusy) { wasBusy, busy in
+            if wasBusy && !busy && !voice.answer.isEmpty && reaction != "goodbye" { roster.active = true }
+        }
         .onChange(of: guestsOpen) { _, open in
             if !open { pruneExcludedReserve() }
         }
@@ -8510,7 +8513,7 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: quizLevel, initial: true) { _, level in test.updateQuizLevel(level) }
         .onChange(of: entertainment.phase) { previous, next in
-            if next == .playing { voice.dismissOffer() }
+            if next == .playing { roster.active = true; voice.dismissOffer() }
             if previous == .playing, next == .finished { gamesFinished = min(100_000, gamesFinished + 1) }
         }
         .onChange(of: test.snapshotSequence) { _, _ in observeMusicDucking() }

@@ -2,8 +2,8 @@ import Foundation
 
 /// A bounded, local picture of the current evening. It carries no ids, no
 /// lyrics and nothing from disk: only the recent explicit turns the person
-/// actually said plus the crude app state we already know. It is discarded with
-/// the conversation window, so the host can never "remember" past an evening.
+/// actually said plus the crude app state we already know. Ending the evening discards it.
+/// A short listening timeout does not revoke a refusal.
 struct EveningContext: Equatable {
     /// Explicit things the person said this evening, oldest first.
     var personTurns: [String] = []
