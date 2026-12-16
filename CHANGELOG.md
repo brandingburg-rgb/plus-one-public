@@ -1,3 +1,11 @@
+# 10.8 (24) · 16.12.2026
+
+- Перенос только Build 24 на публичную ветку `feature/v10.8-host-intelligence` от `6da20fa`: интеллект ведущего (`App/HostEvening.swift`), голосовые команды викторины, музыка викторины 10% на весь раунд и регрессионные тесты. Приватная история, веса и runtime Дмитрия не переносились.
+- Быстрый необязательный ведущий: по умолчанию выключен, предлагает момент один раз в паузе, после отказа молчит, без фонового прослушивания и вызовов модели. Микрофон, Bluetooth, плеер и уровни сохранены.
+- `node --test Tests/*.mjs` 81/81, разбор Swift без ошибок, целостность pbxproj и `node bench/snapshot-check.mjs` CLEAN. Исправлен латентный тест `testHostSuggestsOnceFromTheEveningAndStopsAfterRefusal`: политика ведущего требует хотя бы одного явного хода вечера (guard !context.isEmpty), тест ожидал тост/шутку из пустого контекста.
+- [CI 49801884253](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49801884253) на `45cd828`: шаг «Build the unsigned release for a physical iPad» прошёл, device Release собран (10.8 (24), arm64, iPadOS 17+), артефакт 17004794728. Шаг XCTest упал только на исправленном тесте. Повторные попытки `2977089` отменялись GitHub с аннотацией «The job was not acquired by Runner of type hosted» — загруженность бесплатного пула, не код.
+- `artifacts/windows/PlusOne-iPadOS-v10.8-unsigned.ipa`, 1 702 311 байт, SHA-256 `1D22665EA89A8C445F1093984058F9AC2527AF7F12E51A2078FE663B55D9D93E`. Собран через `scripts/package-ipad.ps1` из device-сборки CI; код приложения и проект байт-идентичны финальному SHA `2977089`. arm64, iOS device, iPadOS 17+, `app.plusone.ipad`, без подписи и профиля. Security Gate OPEN, физический iPad ожидается.
+
 # 10.6.7 (22) · 16.12.2026
 
 - d767fbe — разговорный текст, отдельный строгий контракт действий, раздельные сроки контекста и лимита запросов, отмена выбора, проверка актуальности трека.
