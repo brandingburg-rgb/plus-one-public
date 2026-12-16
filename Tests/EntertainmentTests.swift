@@ -203,11 +203,15 @@ final class EntertainmentTests: XCTestCase {
         evening.gameActive = true
         XCTAssertNil(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false))
         evening.gameActive = false
+        // A quiet evening with only a generic turn: a joke fits, and playing
+        // music lifts it to a toast. The host still needs one explicit turn —
+        // it never speaks into a completely empty evening.
         evening.personTurns = []
-        evening.musicPlaying = true
-        XCTAssertEqual(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false)?.kind, .toast)
+        evening.record(person: "Спасибо за вечер")
         evening.musicPlaying = false
         XCTAssertEqual(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false)?.kind, .joke)
+        evening.musicPlaying = true
+        XCTAssertEqual(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false)?.kind, .toast)
     }
 
     func testHostEveningContextStaysBoundedAndClassifiesReplies() {
