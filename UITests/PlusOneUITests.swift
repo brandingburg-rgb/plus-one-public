@@ -97,17 +97,17 @@ final class PlusOneUITests: XCTestCase {
             dismissAvatarMenu()
         }
         func reveal(_ control: XCUIElement) {
-            let list = app.collectionViews.firstMatch.exists
-                ? app.collectionViews.firstMatch : app
-            // The memory toggle sits above the save button, so after saving it
-            // may need a scroll the other way. Try down first, then up.
+            // The green Build 26 test revealed the save button with app.swipeUp,
+            // so use the same target. The memory toggle sits above the save
+            // button, so after saving it may need the other direction: down
+            // first, then up.
             for _ in 0..<4 {
                 if control.exists && control.isHittable { return }
-                list.swipeUp()
+                app.swipeUp()
             }
             for _ in 0..<4 {
                 if control.exists && control.isHittable { return }
-                list.swipeDown()
+                app.swipeDown()
             }
             XCTAssertTrue(control.isHittable, "\(control) never became hittable")
         }
@@ -124,7 +124,11 @@ final class PlusOneUITests: XCTestCase {
             reveal(memory)
             capture(orientation == .portrait ? "26 Memory Portrait" : "26 Memory Landscape")
         }
-        app.buttons["Готово"].firstMatch.tap()
+        // Several screens have a "Готово" button; prefer the Guests sheet's own
+        // navigation bar, fall back to the first match if the title differs.
+        let done = app.navigationBars["Гости"].buttons["Готово"].firstMatch
+        if done.exists && done.isHittable { done.tap() }
+        else { app.buttons["Готово"].firstMatch.tap() }
         app.buttons["tab.entertainment"].tap()
         pair("Games")
         app.buttons["game.Викторина"].tap()
