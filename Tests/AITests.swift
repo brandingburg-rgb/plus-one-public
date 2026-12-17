@@ -883,6 +883,23 @@ final class PlusikIntelligenceTests: XCTestCase {
         XCTAssertThrowsError(try LocalBackup.decode(JSONSerialization.data(withJSONObject: fields)))
     }
 
+    func testAnOlderBackupStillDecodesAndMigrationsAreRefused() throws {
+        // A copy written before v11 carries neither profiles nor personality.
+        let legacy = #"{"schema":1,"queue":[],"favorites":[],"dislikes":[],"duckingPercent":15,"followUpSeconds":10,"gamesFinished":0}"#
+        let decoded = try LocalBackup.decode(Data(legacy.utf8))
+        XCTAssertNil(decoded.profiles)
+        XCTAssertNil(decoded.personality)
+        // Re-exporting it must stay schema 1 and carry no secret.
+        let reencoded = try decoded.encode()
+        XCTAssertFalse(String(decoding: reencoded, as: UTF8.self).lowercased().contains("key"))
+        // A different schema is refused outright rather than guessed.
+        let wrongSchema = #"{"schema":2,"queue":[],"favorites":[],"dislikes":[],"duckingPercent":15,"followUpSeconds":10,"gamesFinished":0}"#
+        XCTAssertThrowsError(try LocalBackup.decode(Data(wrongSchema.utf8)))
+        // A truncated or non-JSON file is refused without crashing.
+        XCTAssertThrowsError(try LocalBackup.decode(Data("not json".utf8)))
+        XCTAssertThrowsError(try LocalBackup.decode(Data()))
+    }
+
     // MARK: - Context is preserved across a model switch
 
     func testTheReserveSeesTheExactSamePromptAndContext() async throws {

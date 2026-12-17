@@ -408,6 +408,49 @@ final class EntertainmentTests: XCTestCase {
         XCTAssertEqual(Set(engine.deck.compactMap(\.id)).count, bank.count)
     }
 
+    // MARK: - Long-term memory view, edit and delete
+
+    func testMemoryProfileCanBeEditedDeletedAndPersisted() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var roster = EveningRoster()
+        var guest = EveningGuest(name: "Саша", artists: "Friday", memory: true)
+        roster.save(guest)
+        XCTAssertEqual(roster.profiles.count, 1)
+
+        // Editing the voluntary interests is kept.
+        guest.artists = "Zivert"
+        guest.note = "любит викторину про кино"
+        roster.save(guest)
+        XCTAssertEqual(roster.profiles.first?.artists, "Zivert")
+        XCTAssertEqual(roster.profiles.first?.note, "любит викторину про кино")
+
+        // Persisting and restoring keeps the long-term memory, not a transcript.
+        roster.persist(defaults)
+        let restored = EveningRoster.restore(defaults)
+        XCTAssertEqual(restored.profiles.first?.memory, true)
+        XCTAssertEqual(restored.profiles.first?.artists, "Zivert")
+
+        // Turning memory off must drop interests while the name and avatar stay.
+        var off = guest
+        off.memory = false
+        XCTAssertFalse(off.permanent.note.isEmpty, "the raw value still carries the note")
+        XCTAssertEqual(off.permanent.artists, "")
+        XCTAssertEqual(off.permanent.note, "")
+        XCTAssertEqual(off.permanent.name, "Саша")
+
+        // Leaving the company drops the active guest but keeps the saved profile.
+        roster.remove(guest.id)
+        XCTAssertTrue(roster.guests.isEmpty)
+        XCTAssertTrue(roster.profiles.contains { $0.id == guest.id }, "a saved profile survives leaving the company")
+
+        // Deleting the profile removes it for good.
+        roster.profiles.removeAll { $0.id == guest.id }
+        roster.persist(defaults)
+        XCTAssertTrue(EveningRoster.restore(defaults).profiles.isEmpty)
+    }
+
     func testQuizDrawAndWinnerUseStableIds() {
         var engine = EntertainmentEngine()
         let guests = [EveningGuest(name: "Саша"), EveningGuest(name: "Саша"), EveningGuest(name: "Женя")]
