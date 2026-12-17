@@ -435,7 +435,7 @@ final class EntertainmentTests: XCTestCase {
         // Turning memory off must drop interests while the name and avatar stay.
         var off = guest
         off.memory = false
-        XCTAssertFalse(off.permanent.note.isEmpty, "the raw value still carries the note")
+        XCTAssertFalse(off.note.isEmpty, "the raw value still carries the note")
         XCTAssertEqual(off.permanent.artists, "")
         XCTAssertEqual(off.permanent.note, "")
         XCTAssertEqual(off.permanent.name, "Саша")
