@@ -1120,6 +1120,23 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(VoiceSessionCoordinator.synthesisDeadline(for: String(repeating: "а", count: 2000)), 90)
     }
 
+    func testDiagnosticsNameTheEngineThatActuallySpoke() async {
+        let system = makeSystem(phrases: ["привет"])
+        // Before a turn the health report has no engine yet: the settings label
+        // must stay hidden rather than guess.
+        XCTAssertNil(system.coordinator.healthSnapshot.ttsEngine)
+        XCTAssertNil(system.coordinator.activeVoiceLabel)
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        // The mock names itself, so a local voice label can never be shown when
+        // the Apple system voice (or a test double) really spoke.
+        XCTAssertEqual(system.coordinator.healthSnapshot.ttsEngine, "mock")
+        XCTAssertEqual(system.coordinator.activeVoiceLabel, "mock · ru-RU/mock")
+        system.synthesis.finishNow()
+    }
+
     func testGameQuestionOpensOneCaptureAndCancellationRejectsOldFinal() async throws {
         let system = makeSystem(phrases: ["первый"])
         system.coordinator.setParty(enabled: false, foreground: true, module: .none)
