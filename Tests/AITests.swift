@@ -883,6 +883,99 @@ final class PlusikIntelligenceTests: XCTestCase {
         XCTAssertThrowsError(try LocalBackup.decode(JSONSerialization.data(withJSONObject: fields)))
     }
 
+    // MARK: - Context is preserved across a model switch
+
+    func testTheReserveSeesTheExactSamePromptAndContext() async throws {
+        var bodies: [String] = []
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/primary") }, transport: { request in
+            bodies.append(String(decoding: request.httpBody ?? Data(), as: UTF8.self))
+            if self.model(of: request) == "vendor/primary" { throw URLError(.timedOut) }
+            return try self.completion(#"{"kind":"answer","text":"ок"}"#, at: XCTUnwrap(request.url))
+        })
+        provider.fallbackModel = { "vendor/reserve" }
+        provider.personalityProvider = { PlusikPersonality(character: .boldFriend, profanity: .free, initiative: 60) }
+        var context = ConversationContext()
+        context.record(.person, "меня зовут Саша")
+        context.record(.plusik, "приятно познакомиться")
+        var request = AIRequest.host("как меня зовут?", context: context, allowedActions: [.answer, .clarify, .noAction])
+        request.maxCompletionTokens = 200
+        _ = try await provider.respond(to: request)
+
+        XCTAssertEqual(bodies.count, 2, "exactly one controlled switch")
+        // The only difference between the two attempts is the model id: the
+        // system prompt, the context turns and the phrase must survive intact.
+        func normalized(_ raw: String) -> String {
+            guard var object = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { return raw }
+            object["model"] = "x"
+            let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+            return String(decoding: data, as: UTF8.self)
+        }
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: Data(bodies[0].utf8)) as? [String: Any])?["model"] as? String, "vendor/primary")
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: Data(bodies[1].utf8)) as? [String: Any])?["model"] as? String, "vendor/reserve")
+        XCTAssertEqual(normalized(bodies[0]), normalized(bodies[1]))
+        let messages = ((try? JSONSerialization.jsonObject(with: Data(bodies[1].utf8))) as? [String: Any])?["messages"] as? [[String: Any]] ?? []
+        let flattened = messages.compactMap { $0["content"] as? String }.joined(separator: "\n")
+        XCTAssertTrue(flattened.contains("меня зовут Саша"))
+        XCTAssertTrue(flattened.contains("приятно познакомиться"))
+        XCTAssertTrue(flattened.contains("дерзкий друг"))
+    }
+
+    // MARK: - Cost control: only a transient failure may switch models
+
+    func testRateLimitAndQuotaNeverBuyASecondCallEvenWithAReserve() async throws {
+        let cases: [(Int, AIProviderError)] = [(429, .rateLimited(retryAfter: nil)), (402, .quotaExceeded)]
+        for (status, expected) in cases {
+            let models = Models()
+            let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/primary") }, transport: { request in
+                models.seen.append(self.model(of: request))
+                return try self.completion("", status: status, at: XCTUnwrap(request.url))
+            })
+            provider.fallbackModel = { "vendor/reserve" }
+            do {
+                _ = try await provider.respond(to: .host("расскажи шутку"))
+                XCTFail("status \(status) must be terminal")
+            } catch {
+                XCTAssertEqual(error as? AIProviderError, expected)
+            }
+            XCTAssertEqual(models.seen, ["vendor/primary"], "status \(status) must not spend a second request")
+        }
+    }
+
+    // MARK: - Private-data protection
+
+    func testTheKeyIsKeptOnlyInKeychainAndNeverInDefaultsOrBackup() throws {
+        let suite = UUID().uuidString
+        let db = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { db.removePersistentDomain(forName: suite) }
+        let keys = StubKeys()
+        let settings = AISettings(keys: keys, defaults: db, transport: { _ in throw URLError(.timedOut) })
+        settings.model = "vendor/test"
+        settings.fallbackModel = "vendor/reserve"
+        settings.enabled = true
+        let secret = "sk-fixture-secret-value-123456789"
+        settings.save(secret)
+
+        XCTAssertEqual(try keys.read(), secret, "the key belongs in the key store")
+        XCTAssertTrue(settings.hasKey)
+        XCTAssertTrue(settings.configured)
+        // No persisted default may carry the secret back in clear text.
+        for key in db.dictionaryRepresentation().keys {
+            let blob = String(describing: db.object(forKey: key) ?? "")
+            XCTAssertFalse(blob.contains(secret), "defaults key \(key) leaked the key")
+        }
+        // A backup has no field for the key at all, so it can never export it.
+        let backup = LocalBackup(schema: 1, queue: [], favorites: [], dislikes: [], duckingPercent: 15,
+                                 followUpSeconds: 10, gamesFinished: 0)
+        XCTAssertFalse(String(decoding: try backup.encode(), as: UTF8.self).contains(secret))
+    }
+
+    private final class StubKeys: AIKeyStorage {
+        var value: String?
+        func read() throws -> String? { value }
+        func replace(_ key: String) throws { value = key }
+        func remove() throws { value = nil }
+    }
+
     private final class Models { var seen: [String] = [] }
 }
 

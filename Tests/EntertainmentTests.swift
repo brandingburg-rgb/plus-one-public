@@ -373,4 +373,69 @@ final class EntertainmentTests: XCTestCase {
         XCTAssertThrowsError(try LocalBackup.decode(JSONSerialization.data(withJSONObject: fields)))
         XCTAssertThrowsError(try LocalBackup.decode(Data(count: LocalBackup.limit + 1)))
     }
+
+    // MARK: - Quiz bank, round floor and draw
+
+    func testEveryQuizCategoryIsPlayableAndNeverStartsAnEmptyRound() {
+        // Every concrete category the picker offers must produce a round.
+        for category in 0..<8 {
+            XCTAssertFalse(PartyCard.deck(for: .quiz, category: category).isEmpty,
+                           "quiz category \(category) has no questions")
+            var engine = EntertainmentEngine()
+            engine.start(.quiz, category: category, people: 2)
+            XCTAssertEqual(engine.phase, .playing, "category \(category) must start a round")
+            XCTAssertFalse(engine.deck.isEmpty)
+        }
+        // An out-of-range category is refused, never an empty round.
+        var engine = EntertainmentEngine()
+        engine.start(.quiz, category: 9, people: 2)
+        XCTAssertEqual(engine.phase, .setup)
+        XCTAssertTrue(engine.deck.isEmpty)
+    }
+
+    func testQuizRoundHasDistinctQuestionsAndABoundedDeck() {
+        let bank = PartyCard.deck(for: .quiz, category: 8)
+        XCTAssertGreaterThanOrEqual(bank.count, 37)
+        XCTAssertEqual(Set(bank.compactMap(\.id)).count, bank.count, "bank ids must be unique")
+        var engine = EntertainmentEngine()
+        engine.start(.quiz, category: 8, people: 2, length: 30)
+        XCTAssertEqual(engine.deck.count, 30)
+        XCTAssertEqual(Set(engine.deck.compactMap(\.id)).count, 30, "a round must not repeat a question")
+        // The deck never exceeds the bank: a request for more than exists is
+        // clamped instead of looping forever looking for a fresh question.
+        engine.start(.quiz, category: 8, people: 2, length: 500)
+        XCTAssertEqual(engine.deck.count, bank.count)
+        XCTAssertEqual(Set(engine.deck.compactMap(\.id)).count, bank.count)
+    }
+
+    func testQuizDrawAndWinnerUseStableIds() {
+        var engine = EntertainmentEngine()
+        let guests = [EveningGuest(name: "Саша"), EveningGuest(name: "Саша"), EveningGuest(name: "Женя")]
+        engine.start(.quiz, category: 0, people: 3, shuffled: false, participants: guests)
+        // Duplicate display names must not merge two distinct players.
+        XCTAssertEqual(Set(engine.players.map(\.id)).count, 3)
+        for _ in 0..<3 {
+            engine.answer(engine.card!.correct!)
+            engine.advance()
+        }
+        // Two correct answers, one wrong: a single leader, not a tie.
+        engine.answer(engine.card!.correct!)
+        engine.advance()
+        engine.answer((engine.card!.correct! + 1) % engine.card!.choices.count)
+        engine.finish()
+        XCTAssertFalse(engine.leadsTied)
+        XCTAssertEqual(engine.leaders.count, 1)
+
+        // An even split is an honest draw.
+        var tie = EntertainmentEngine()
+        tie.start(.quiz, category: 0, people: 2, shuffled: false)
+        for _ in 0..<4 {
+            tie.answer(tie.card!.correct!)
+            tie.advance()
+        }
+        tie.finish()
+        XCTAssertTrue(tie.leadsTied)
+        XCTAssertEqual(tie.leaders.count, 2)
+        XCTAssertEqual(tie.summary, "Ничья! Отличная игра.")
+    }
 }
