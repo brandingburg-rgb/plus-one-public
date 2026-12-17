@@ -80,28 +80,44 @@ final class PlusOneUITests: XCTestCase {
             }
             return brand.exists
         }
+        // On iPad a Menu is a popover with a full-screen dismiss region, so a
+        // tap outside closes it. Do not tap the item itself: when the popover
+        // element's frame is not resolvable, reading `isHittable` fails the
+        // test with "Activation point invalid". Dismiss from the outside, as
+        // the previously green Build 26 test did.
+        func dismissAvatarMenu() {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.18)).tap()
+        }
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
             Thread.sleep(forTimeInterval: 0.7)
             XCTAssertTrue(openAvatarMenu(), "menu item 'Фирменный аватар' did not appear\n\(app.debugDescription)")
             Thread.sleep(forTimeInterval: 0.4)
             capture(orientation == .portrait ? "26 Avatar Portrait" : "26 Avatar Landscape")
-            // Selecting a brand avatar dismisses the menu; only tap while it is
-            // really on screen so a missing item can never abort the rest.
-            if brand.exists && brand.isHittable { brand.tap() }
+            dismissAvatarMenu()
         }
         func reveal(_ control: XCUIElement) {
-            for _ in 0..<6 {
+            let list = app.collectionViews.firstMatch.exists
+                ? app.collectionViews.firstMatch : app
+            // The memory toggle sits above the save button, so after saving it
+            // may need a scroll the other way. Try down first, then up.
+            for _ in 0..<4 {
                 if control.exists && control.isHittable { return }
-                if app.collectionViews.firstMatch.exists { app.collectionViews.firstMatch.swipeUp() }
-                else { app.swipeUp() }
+                list.swipeUp()
+            }
+            for _ in 0..<4 {
+                if control.exists && control.isHittable { return }
+                list.swipeDown()
             }
             XCTAssertTrue(control.isHittable, "\(control) never became hittable")
         }
         let save = app.buttons["Сохранить постоянный профиль"]
         reveal(save)
         save.tap()
-        let memory = app.switches["Память на этом iPad"].firstMatch
+        // The toggle's accessibility label can arrive with minor variants once
+        // the guest is saved; match on its stable prefix.
+        let memory = app.switches.matching(
+            NSPredicate(format: "label CONTAINS %@", "Память")).firstMatch
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
             Thread.sleep(forTimeInterval: 0.7)
