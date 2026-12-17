@@ -708,3 +708,181 @@ final class SilentSuccessTests: XCTestCase {
         synthesis.finishNow()
     }
 }
+
+@MainActor
+final class PlusikIntelligenceTests: XCTestCase {
+
+    private func completion(_ content: String, status: Int = 200, at url: URL) throws -> (Data, URLResponse) {
+        if status != 200 {
+            return (Data(), try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)))
+        }
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "choices": [["message": ["content": content], "finish_reason": "stop"]]
+        ])
+        return (payload, try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)))
+    }
+
+    private func model(of request: URLRequest) -> String {
+        let body = request.httpBody ?? Data()
+        let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        return (json?["model"] as? String) ?? ""
+    }
+
+    // MARK: - Catalogue
+
+    func testCatalogueOffersOnlyConfirmedIdsAndValidModels() {
+        XCTAssertEqual(PlusikModelCatalog.claudeHaiku, "anthropic/claude-haiku-5.5")
+        XCTAssertEqual(PlusikModelCatalog.deepSeekFlash, "deepseek/deepseek-v4-flash")
+        XCTAssertTrue(PlusikModelCatalog.builtIn.allSatisfy { RouterAIProvider.validModel($0.id) })
+        XCTAssertEqual(Set(PlusikModelCatalog.builtIn.map(\.id)).count, PlusikModelCatalog.builtIn.count)
+        XCTAssertTrue(PlusikModelCatalog.fallbackOptions.allSatisfy { RouterAIProvider.validModel($0) })
+        XCTAssertEqual(PlusikModelCatalog.title("anthropic/claude-haiku-5.5"), "Claude Haiku 5.5")
+        XCTAssertEqual(PlusikModelCatalog.title(""), "не выбрана")
+    }
+
+    // MARK: - Character, profanity and initiative
+
+    func testFiveCharactersHaveDistinctTonesAndPrompts() {
+        XCTAssertEqual(PlusikCharacter.allCases.count, 5)
+        let prompts = PlusikCharacter.allCases.map(\.prompt)
+        XCTAssertEqual(Set(prompts).count, 5)
+        XCTAssertTrue(PlusikCharacter.allCases.allSatisfy { !$0.title.isEmpty && !$0.summary.isEmpty })
+    }
+
+    func testUnifiedPromptCarriesCharacterProfanityAndSafety() {
+        let bold = PlusikPersonality(character: .boldFriend, profanity: .free, initiative: 60)
+        let prompt = PlusikVoice.systemPrompt(bold, allowedKinds: "answer, clarify, noAction")
+        XCTAssertTrue(prompt.contains("дерзкий друг"))
+        XCTAssertTrue(prompt.contains("Мат свободно"))
+        XCTAssertTrue(prompt.contains("answer, clarify, noAction"))
+        XCTAssertTrue(prompt.contains("травлю"))
+        XCTAssertTrue(prompt.contains(PlusikVoice.guardLine()))
+
+        let cultured = PlusikPersonality(character: .cultured, profanity: .none, initiative: 0)
+        let plain = PlusikVoice.systemPrompt(cultured, allowedKinds: "answer")
+        XCTAssertTrue(plain.contains("вежливый интеллигентный ведущий"))
+        XCTAssertTrue(plain.contains("Мат запрещён полностью"))
+        XCTAssertNotEqual(prompt, plain)
+    }
+
+    func testProfanityIsIndependentOfCharacterAndSafetyIsAlwaysOn() {
+        for character in PlusikCharacter.allCases {
+            for profanity in PlusikProfanity.allCases {
+                let prompt = PlusikVoice.systemPrompt(
+                    PlusikPersonality(character: character, profanity: profanity, initiative: 50),
+                    allowedKinds: "answer")
+                XCTAssertTrue(prompt.contains(profanity.prompt))
+                XCTAssertTrue(prompt.contains("травлю"))
+            }
+        }
+    }
+
+    func testDialoguePromptHasNoActionContract() {
+        let prompt = PlusikVoice.dialoguePrompt(.default)
+        XCTAssertTrue(prompt.contains("без разметки"))
+        XCTAssertFalse(prompt.contains("musicSelection"))
+        XCTAssertFalse(prompt.contains("playQuery"))
+    }
+
+    func testInitiativeLevelsMapToBehaviourBands() {
+        XCTAssertEqual(InitiativeLevel.percent(-10), 0)
+        XCTAssertEqual(InitiativeLevel.percent(140), 100)
+        XCTAssertEqual(InitiativeLevel.band(for: 0), .off)
+        XCTAssertEqual(InitiativeLevel.band(for: 20), .low)
+        XCTAssertEqual(InitiativeLevel.band(for: 60), .medium)
+        XCTAssertEqual(InitiativeLevel.band(for: 100), .high)
+        XCTAssertFalse(InitiativeLevel.delayFactor(for: 0).isFinite)
+        XCTAssertTrue([20, 60, 100].allSatisfy { InitiativeLevel.delayFactor(for: $0).isFinite })
+        XCTAssertTrue(InitiativeLevel.label(for: 0).contains("только по обращению"))
+    }
+
+    func testPersonalityStoreRoundTrips() throws {
+        let name = "plusone.tests.personality." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertEqual(PersonalityStore.load(from: defaults), .default)
+        let value = PlusikPersonality(character: .host, profanity: .moderate, initiative: 35)
+        PersonalityStore.save(value, to: defaults)
+        XCTAssertEqual(PersonalityStore.load(from: defaults), value)
+    }
+
+    // MARK: - One controlled model fallback
+
+    func testTransientFailureSwitchesOnceToTheReserve() async throws {
+        let models = Models()
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/primary") }, transport: { request in
+            let model = self.model(of: request)
+            models.seen.append(model)
+            if model == "vendor/primary" { throw URLError(.timedOut) }
+            return try self.completion(#"{"kind":"answer","text":"Резерв ответил"}"#, at: XCTUnwrap(request.url))
+        })
+        provider.fallbackModel = { "vendor/reserve" }
+        var used: [String] = []
+        var fallbacks: [String] = []
+        provider.onModelUsed = { used.append($0) }
+        provider.onFallback = { fallbacks.append($0) }
+        let reply = try await provider.respond(to: .host("расскажи шутку", allowedActions: [.answer, .clarify, .noAction]))
+        XCTAssertEqual(reply.plan, [.answer("Резерв ответил")])
+        XCTAssertTrue(reply.fromFallback)
+        XCTAssertEqual(models.seen, ["vendor/primary", "vendor/reserve"])
+        XCTAssertEqual(used, ["vendor/reserve"])
+        XCTAssertEqual(fallbacks, ["vendor/primary"])
+    }
+
+    func testAuthorizationFailureNeverUsesTheReserve() async throws {
+        let models = Models()
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/primary") }, transport: { request in
+            models.seen.append(self.model(of: request))
+            return try self.completion("", status: 401, at: XCTUnwrap(request.url))
+        })
+        provider.fallbackModel = { "vendor/reserve" }
+        do {
+            _ = try await provider.respond(to: .host("расскажи шутку"))
+            XCTFail("A 401 must not be retried")
+        } catch { XCTAssertEqual(error as? AIProviderError, .authorization) }
+        XCTAssertEqual(models.seen, ["vendor/primary"])
+    }
+
+    func testNoReserveConfiguredLeavesFailureTerminal() async throws {
+        let models = Models()
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/primary") }, transport: { request in
+            models.seen.append(self.model(of: request))
+            throw URLError(.timedOut)
+        })
+        do {
+            _ = try await provider.respond(to: .host("расскажи шутку"))
+            XCTFail("Without a reserve the failure is terminal")
+        } catch { XCTAssertEqual(error as? AIProviderError, .timeout) }
+        XCTAssertEqual(models.seen, ["vendor/primary"])
+    }
+
+    func testPromptSentToTheWireReflectsTheLivePersonality() async throws {
+        var captured = ""
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/primary") }, transport: { request in
+            captured = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            return try self.completion(#"{"kind":"answer","text":"ок"}"#, at: XCTUnwrap(request.url))
+        })
+        provider.personalityProvider = { PlusikPersonality(character: .host, profanity: .moderate, initiative: 80) }
+        _ = try await provider.respond(to: .host("как дела?", allowedActions: [.answer, .clarify, .noAction]))
+        XCTAssertTrue(captured.contains("энергичный тамада"))
+        XCTAssertTrue(captured.contains("Мат умеренно"))
+    }
+
+    // MARK: - Backup
+
+    func testPersonalitySurvivesABackupRoundTrip() throws {
+        let value = LocalBackup(schema: 1, queue: [], favorites: [], dislikes: [], duckingPercent: 15,
+                                followUpSeconds: 10, gamesFinished: 0,
+                                personality: PlusikPersonality(character: .calm, profanity: .none, initiative: 25))
+        XCTAssertEqual(try LocalBackup.decode(value.encode()), value)
+        let encoded = try value.encode()
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        fields["personality"] = ["character": "calm", "profanity": "none", "initiative": 200]
+        XCTAssertThrowsError(try LocalBackup.decode(JSONSerialization.data(withJSONObject: fields)))
+        fields["personality"] = ["character": "unknown", "profanity": "none", "initiative": 10]
+        XCTAssertThrowsError(try LocalBackup.decode(JSONSerialization.data(withJSONObject: fields)))
+    }
+
+    private final class Models { var seen: [String] = [] }
+}
+

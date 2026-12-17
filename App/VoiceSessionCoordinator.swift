@@ -310,10 +310,13 @@ struct VoiceDiagnostics: Equatable {
     var musicAfter = "—"
     var ducking = "—"
     var route = "—"
+    /// The character/profanity/initiative and the model that actually answered
+    /// this cloud turn. Transcript-free, for the owner's diagnostics.
+    var intelligence = "—"
 
     var text: String {
         [
-            "+ONE v10.9.1 · голос",
+            "+ONE v11.0 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -328,6 +331,7 @@ struct VoiceDiagnostics: Equatable {
             "musicBefore=\(musicBefore)",
             "musicAfter=\(musicAfter)",
             "ducking=\(ducking)",
+            "intelligence=\(intelligence)",
             "command=\(commandOutcome) synthesis=\(synthesis) restoreError=\(restoreError)",
             "audioDuring=\(audioDuring)",
             "\(sessionLifecycle) sessionRetainedAfterTurn=\(sessionRetainedAfterTurn)",
@@ -506,8 +510,13 @@ final class VoiceSessionCoordinator: ObservableObject {
         }
     }
     /// How long the host waits for a quiet pause before it may speak. Bounded
-    /// and configurable so tests need not wait out the real delay.
+    /// and configurable so tests need not wait out the real delay. The UI derives
+    /// it from the initiative level; 0 % disables the wait through
+    /// `hostInitiativeActive`.
     var hostPauseSeconds: Double = 12
+    /// Whether the initiative level allows an unprompted moment at all. Defaults
+    /// to true so a host switched on by hand may still speak.
+    var hostInitiativeActive = true
     /// Best-effort check for an active party game, injected by the UI layer.
     var localMemory: (() -> String)?
     var isGameActive: (() -> Bool)?
@@ -837,7 +846,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     /// may make its one optional suggestion. No polling and no model request.
     private func armHostMoment() {
         hostTimer?.cancel()
-        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy else { return }
+        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy, hostInitiativeActive else { return }
         hostTimer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(self?.hostPauseSeconds ?? 12))
             guard !Task.isCancelled, let self, !self.state.isBusy else { return }
@@ -851,7 +860,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     /// synthesis path and asks nothing of the model. Internal so tests can drive
     /// the moment without waiting for a real silence.
     func offerHostMoment() {
-        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy else { return }
+        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy, hostInitiativeActive else { return }
         guard isGameActive?() != true else { return }
         var context = evening
         context.musicPlaying = router?.observePlayback()?.playing ?? false
@@ -1596,6 +1605,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         modelRequests += 1
         cloudTurn = id
         aiHost.allowsModel = true
+        diagnostics.intelligence = "character=\(settings.personality.character.rawValue) profanity=\(settings.personality.profanity.rawValue) initiative=\(settings.personality.initiative) primary=\(PlusikModelCatalog.title(settings.model)) reserve=\(settings.fallbackModel.isEmpty ? "—" : PlusikModelCatalog.title(settings.fallbackModel))"
         conversation.currentTrack = router?.observePlayback().flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
         var allowed: Set<AIActionKind> = [.answer, .clarify, .noAction]
         let normalized = VoiceIntentParser.normalize(text)

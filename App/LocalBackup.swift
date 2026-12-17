@@ -12,14 +12,27 @@ struct LocalBackup: Codable, Equatable {
     let followUpSeconds: Int
     let gamesFinished: Int
     var profiles: [EveningGuest]? = nil
+    /// The character, profanity and initiative settings (§16). Optional so a
+    /// copy made by an older build still decodes.
+    var personality: PlusikPersonality? = nil
 
     enum Invalid: Error { case size, schema, data }
 
     static func decode(_ data: Data) throws -> LocalBackup {
         guard data.count <= limit else { throw Invalid.size }
         let names = Set(["schema", "queue", "favorites", "dislikes", "duckingPercent", "followUpSeconds", "gamesFinished"])
-        guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(fields.keys) == names || Set(fields.keys) == names.union(["profiles"]) else { throw Invalid.schema }
+        let optional = Set(["profiles", "personality"])
+        guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Invalid.schema }
+        let keys = Set(fields.keys)
+        guard keys == names || (keys.isSuperset(of: names) && keys.isSubset(of: names.union(optional))) else {
+            throw Invalid.schema
+        }
+        if let raw = fields["personality"] {
+            guard let object = raw as? [String: Any],
+                  let character = object["character"] as? String, PlusikCharacter(rawValue: character) != nil,
+                  let profanity = object["profanity"] as? String, PlusikProfanity(rawValue: profanity) != nil,
+                  let initiative = object["initiative"] as? Int, (0...100).contains(initiative) else { throw Invalid.schema }
+        }
         if let raw = fields["profiles"] {
             guard let list = raw as? [[String: Any]], list.allSatisfy({ Set($0.keys) == EveningGuest.fields }) else { throw Invalid.schema }
         }
@@ -40,6 +53,7 @@ struct LocalBackup: Codable, Equatable {
     private func validate() throws {
         guard EveningRoster.valid(profiles ?? []) else { throw Invalid.data }
         guard schema == 1 else { throw Invalid.schema }
+        if let personality { guard (0...100).contains(personality.initiative) else { throw Invalid.data } }
         guard queue.count <= 300, favorites.count <= 500, dislikes.count <= 500,
               (10...40).contains(duckingPercent), duckingPercent.isMultiple(of: 5),
               [5, 10, 15, 20].contains(followUpSeconds), (0...100_000).contains(gamesFinished),

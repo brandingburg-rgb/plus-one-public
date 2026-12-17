@@ -763,7 +763,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.9.1 · поиск",
+            "+ONE v11.0 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -6096,7 +6096,8 @@ struct ContentView: View, MusicCommandHandling {
         LocalBackup(schema: 1, queue: Array(musicQueue.tracks.prefix(300)).map(\.shareLink),
                     favorites: Array(preferences.backupFavorites.prefix(500)),
                     dislikes: Array(preferences.dislikedIDs.sorted().prefix(500)),
-                    duckingPercent: musicDuckingPercent, followUpSeconds: followUpSeconds, gamesFinished: gamesFinished, profiles: roster.profiles)
+                    duckingPercent: musicDuckingPercent, followUpSeconds: followUpSeconds, gamesFinished: gamesFinished,
+                    profiles: roster.profiles, personality: aiSettings.personality)
     }
 
     private func importBackup(_ backup: LocalBackup) {
@@ -6109,6 +6110,7 @@ struct ContentView: View, MusicCommandHandling {
         preferences.mergeBackup(favorites: backup.favorites, dislikes: backup.dislikes)
         followUpSeconds = backup.followUpSeconds
         gamesFinished = max(gamesFinished, backup.gamesFinished)
+        if let personality = backup.personality { aiSettings.applyPersonality(personality) }
     }
 
     /// A second press while recording finishes the phrase; Cancel is separate.
@@ -7869,6 +7871,7 @@ struct ContentView: View, MusicCommandHandling {
                 diagnosticExportSection
                 Section("Голос Плюсика") {
                     NavigationLink("Интеллект Плюсика") { aiConfiguration }
+                    NavigationLink("Характер Плюсика") { personalityConfiguration }
                     NavigationLink("Голос и продолжение разговора") { speechConfiguration }
                     wakeWordSection
                     Button("Проверить голос") {
@@ -7992,8 +7995,11 @@ struct ContentView: View, MusicCommandHandling {
                 .buttonStyle(.borderless)
                 Text("Для +ONE подойдёт отдельный ключ с ограничением расходов в RouterAI.").font(.footnote)
             }
-            Section("Модель и подключение") {
-                Text("Текущая модель: " + (aiSettings.model.isEmpty ? "выбери модель" : aiSettings.model))
+            Section("Основная модель") {
+                Text("Активная: " + aiSettings.activeModelLabel)
+                Picker("Основная", selection: $aiSettings.model) {
+                    ForEach(PlusikModelCatalog.builtIn) { Text($0.title).tag($0.id) }
+                }
                 TextField("Идентификатор модели", text: $aiSettings.model)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -8009,6 +8015,20 @@ struct ContentView: View, MusicCommandHandling {
                 Text(aiSettings.status)
                 Button("Проверить выбранную модель") { showModelProbeConsent = true }
                     .disabled(!aiSettings.configured || aiSettings.checking)
+            }
+            Section("Резервная модель") {
+                Picker("Резерв", selection: $aiSettings.fallbackModel) {
+                    Text("Не переключать").tag("")
+                    ForEach(PlusikModelCatalog.fallbackOptions, id: \.self) { id in
+                        Text(PlusikModelCatalog.title(id)).tag(id)
+                    }
+                }
+                if !aiSettings.fallbackReason.isEmpty {
+                    Text(aiSettings.fallbackReason).font(.footnote)
+                } else {
+                    Text("При сетевой ошибке основной модели один раз отвечает резервная, затем — локальный режим. Запросов в фоне нет.")
+                        .font(.footnote)
+                }
             }
             .disabled(voice.state.isBusy)
             if !aiSettings.models.isEmpty {
@@ -8042,6 +8062,46 @@ struct ContentView: View, MusicCommandHandling {
         }
     }
 
+    private var personalityConfiguration: some View {
+        Form {
+            Section("Характер") {
+                Picker("Характер", selection: Binding(
+                    get: { aiSettings.personality.character },
+                    set: { aiSettings.setCharacter($0) })) {
+                    ForEach(PlusikCharacter.allCases) { Text($0.title).tag($0) }
+                }
+                Text(aiSettings.personality.character.summary).font(.footnote)
+            }
+            Section("Ненормативная лексика") {
+                Picker("Мат", selection: Binding(
+                    get: { aiSettings.personality.profanity },
+                    set: { aiSettings.setProfanity($0) })) {
+                    ForEach(PlusikProfanity.allCases) { Text($0.title).tag($0) }
+                }
+                Text("Отдельно от характера. Мат усиливает эмоцию и юмор, а не заменяет разговор, и никогда не служит травлей, угрозой или унижением. При детях переключись на «Без мата».")
+                    .font(.footnote)
+            }
+            Section("Инициативность ведущего") {
+                Slider(value: Binding(
+                    get: { Double(aiSettings.personality.initiative) },
+                    set: { aiSettings.setInitiative(Int($0.rounded())) }), in: 0...100, step: 5) {
+                    Text("Инициативность")
+                }
+                Text(InitiativeLevel.label(for: aiSettings.personality.initiative)).font(.footnote)
+                Text("Процент — это уровень поведения, а не вероятность запроса. Фоновых платных запросов нет.").font(.footnote)
+            }
+            Section("Сброс") {
+                Button("Вернуть настройки личной версии") {
+                    aiSettings.setCharacter(.boldFriend)
+                    aiSettings.setProfanity(.free)
+                    aiSettings.setInitiative(60)
+                }
+            }
+        }
+        .navigationTitle("Характер Плюсика")
+        .tint(amber)
+    }
+
     @ViewBuilder
     private var musicPanelContent: some View {
         switch musicPanel {
@@ -8062,7 +8122,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.9.1 · воспроизведение",
+            "+ONE v11.0 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -8695,6 +8755,11 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: hostProactive, initial: true) { _, enabled in
             voice.hostEnabled = enabled
+        }
+        .onChange(of: aiSettings.personality, initial: true) { _, value in
+            let factor = InitiativeLevel.delayFactor(for: value.initiative)
+            voice.hostInitiativeActive = factor.isFinite
+            if factor.isFinite { voice.hostPauseSeconds = min(60, max(4, 12 * factor)) }
         }
         .onChange(of: experimentalMusicDucking) { _, _ in
             if !experimentalMusicDucking {

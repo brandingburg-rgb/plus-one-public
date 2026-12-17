@@ -107,6 +107,27 @@ final class PlusOneUITests: XCTestCase {
         if link.isHittable { link.tap(); pair("Voice") }
     }
 
+    func testV11PersonalitySettingsReachAndCapture() {
+        let app = launch()
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
+        XCTAssertTrue(app.buttons["settings.menu"].waitForExistence(timeout: 10))
+        app.buttons["settings.menu"].tap()
+        let personality = app.buttons["Характер Плюсика"]
+        if !personality.isHittable { app.swipeUp() }
+        XCTAssertTrue(personality.waitForExistence(timeout: 6), app.debugDescription)
+        if personality.isHittable {
+            personality.tap()
+            // Assert the new screen is really on show before capturing it.
+            let header = app.staticTexts["Инициативность ведущего"]
+            XCTAssertTrue(header.waitForExistence(timeout: 6) || app.navigationBars["Характер Плюсика"].exists)
+            for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+                XCUIDevice.shared.orientation = orientation
+                Thread.sleep(forTimeInterval: 0.6)
+                capture(orientation == .portrait ? "27 Personality Portrait" : "27 Personality Landscape")
+            }
+        }
+    }
+
     func testEveningGuestsDoNotResetPlayback() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["Тестовый трек A"].waitForExistence(timeout: 10))
