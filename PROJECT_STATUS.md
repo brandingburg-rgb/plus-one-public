@@ -4,7 +4,7 @@
 
 Локальные проверки (Windows, без сети): `node --test Tests/` — 87 passed, 0 failed (Swift/XCTest на Windows не запускается). `node bench/snapshot-check.mjs` на f677f20 — clean, секретов/PII не найдено.
 
-Комплект Дмитрия v11.0: artifacts/private/v11.0/Build27 (model.tar.bz2, sherpa.zip, ort.zip — утверждённые digest без изменений; source.tar.gz с кодом v11 и скриптом personal-build27.sh), SHA256SUMS проверен, ZIP artifacts/private/v11.0/PlusOne-v11.0-Build27-personal-mac.zip, 130339493 байт, SHA-256 D6008B94CC55C15124BFE690F7020BB56A770533FBFA3019FB054E24E60BD631. Личный IPA Дмитрия собирается только на macOS (`scripts/personal-build27.sh`), ожидаемая версия 11.0 (27).
+Комплект Дмитрия v11.0: artifacts/private/v11.0/Build27 (model.tar.bz2, sherpa.zip, ort.zip — утверждённые digest без изменений; source.tar.gz с кодом v11; скрипты test-ipad-local-voice.sh 11.0/27 и personal-build27.sh), SHA256SUMS проверен, ZIP artifacts/private/v11.0/PlusOne-v11.0-Build27-personal-mac.zip, 130339493 байт, SHA-256 D53D3955C2A9ECFFD061FBEEF5A75FE3714EAAA32F5C4DC3453B934FF2319607. Личный IPA Дмитрия собирается только на macOS (`scripts/personal-build27.sh`), ожидаемая версия 11.0 (27).
 
 НЕ ВЫПОЛНЕНО: Swift/XCTest, UI-тесты, Release для устройства и IPA — только через бесплатный публичный CI (запускается один раз после всей локальной работы) и приватный macOS-скрипт Дмитрия. Живые вызовы RouterAI/Claude Haiku и каталог моделей — ключ на iPad, локально бюджета нет → NOT VERIFIED, проверка в сценарии на устройстве. Физический iPad, Bluetooth, реальный голос Дмитрия, нагрев/энергия — NOT VERIFIED. Security Gate OPEN.
 
