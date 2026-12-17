@@ -1,3 +1,17 @@
+## 2026-12-17 · 10.9.1 Build 26 · IPA готов и проверен, ожидает iPad
+
+Публичная ветка feature/v10.9.1-company: проверенный CI коммит d19a538e3e01c11d63ad700c4bc3b1dc32f2ef83. Локальная вершина e7fb2d5 — только UITests/PlusOneUITests.swift; код приложения, проект и Tests байт-идентичны CI (git diff d19a538 e7fb2d5 -- App/ PlusOne.xcodeproj/ Tests/ пуст). Приватная .build/stage-c, ветка feature/v10.9.1-personal, код 105d0f5. Не смешивать ветки.
+
+[CI 50003710148](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/50003710148) — success, workflow_dispatch, macos-15 (Apple Silicon), Xcode 26.3, iPad (A16) arm64 26.2. test-summary.json: 234 passed, 0 failed, 0 skipped (213 модульных + 21 UI). Release для устройства собран. Артефакт plusone-ipad-50003710148-1 (ID 17094838373) в artifacts/run-50003710148, 24 PNG.
+
+Не подписанный IPA: artifacts/windows/PlusOne-iPadOS-v10.9.1-unsigned.ipa, 14674048 байт, SHA-256 08C111EF447F3046997934937E4E30FC22351EE9E5599668DA6AAE5B017D712A. verify-1091-ipa.mjs: CRC OK, Payload и бинарник побайтово совпадают с CI, ARM64 iOS device, 0755, app.plusone.ipad, 10.9.1 (26), iPadOS 17.0, iPad-only, разрешения камеры/микрофона/речи, AppIcon + Assets.car, PartyQuizBank.json, GoogleSans, без подписи/профиля/шифрования, без символов SherpaOnnx/DmitriVoice/ru_RU-dmitri-medium. Файл открыт в Проводнике.
+
+Скриншоты: 24 снимка, экрана памяти нет, меню аватара закрывалось поворотом — недостаток покрытия UI-тестами, не дефект приложения. Коммит e7fb2d5 усилил UITests: меню аватара снимается после установки ориентации с ожиданием появления, добавлен переход на экран памяти с проверкой элементов. Приложение и дизайн не менялись; повторный CI ради снимков не запускался. Зафиксировано на следующий согласованный цикл.
+
+Приватный комплект Дмитрия artifacts/private/v10.9.1/PlusOne-v10.9.1-Build26-personal-mac.zip, SHA-256 D1CB494BB54E47334900765DA1437090F81EA57DF04CD5DB0EDC4E06CD067402 — подтверждён; 5 компонентов (model.tar.bz2, sherpa.zip, ort.zip, source.tar.gz, scripts/personal-build26.sh) совпали по SHA256SUMS. Не публикуется и не изменялся. Возвращение Дмитрия в публичный IPA — отдельная задача; публичный IPA использует Apple TTS, это не блокирует Build 26.
+
+Дальше: личная подпись Sideloadly, установка и приёмка на iPad (обновление с сохранением профилей, пять смен трека и три вкладки, пауза в диалоге BMW, прерывание и повтор, фото и отказ в доступе, два одноимённых участника, три вопроса викторины на 10% с переключением трека, выход и восстановление громкости, секрет Крокодила, две пятёрки каждой категории онлайн и без сети). Реальная акустика, камера, Bluetooth и Apple TTS на устройстве NOT VERIFIED. Security Gate OPEN. Merge не выполнялся.
+
 ## 2026-12-17 · +ONE 10.9 Build 25 · Apple TTS · IPA готов
 
 Публичная ветка feature/v10.9-evening, коммит 0190db50b33ae497067df84f2df95a2d01bbd3c1. От dca355c отличается только runs-on macos-15. Единственный дополнительный gh workflow run ipad-ci.yml [49989914375](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49989914375) завершился success. Xcode 26.3, iPad (A16) arm64 26.2, xcodebuild test прошёл 206 модульных и 19 UI-тестов, пропусков и ошибок нет. 15 PNG в artifacts/run-49989914375/ipad.*/screenshots. Использовались имитации плеера и голосовых сценариев.

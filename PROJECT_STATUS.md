@@ -1,3 +1,15 @@
+## 2026-12-17 · 10.9.1 Build 26 · IPA готов и проверен, ожидает iPad
+
+Публичная ветка feature/v10.9.1-company: проверенный CI коммит d19a538e3e01c11d63ad700c4bc3b1dc32f2ef83, ветка опубликована. Локальная вершина e7fb2d5 — только UITests/PlusOneUITests.swift (код приложения, проект и Tests не менялись). Приватная .build/stage-c, ветка feature/v10.9.1-personal, код 105d0f5. Не смешивать ветки.
+
+[CI 50003710148](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/50003710148) на d19a538 — success, workflow_dispatch, macos-15 (Apple Silicon), Xcode 26.3, iPad (A16) arm64 26.2. test-summary.json: 234 passed, 0 failed, 0 skipped (213 модульных + 21 UI). Release для устройства собран. Артефакт plusone-ipad-50003710148-1 (ID 17094838373), 24 PNG.
+
+IPA: artifacts/windows/PlusOne-iPadOS-v10.9.1-unsigned.ipa, 14674048 байт, SHA-256 08C111EF447F3046997934937E4E30FC22351EE9E5599668DA6AAE5B017D712A. verify-1091-ipa.mjs подтвердил CRC, совпадение Payload и бинарника с CI, ARM64 iOS device, 0755, app.plusone.ipad, 10.9.1 (26), iPadOS 17.0, iPad-only, разрешения, иконку, банк вопросов, GoogleSans, без подписи/профиля/шифрования и без символов голоса Дмитрия.
+
+Скриншоты: 24 снимка без экрана памяти, меню аватара закрывалось поворотом — недостаток покрытия. Локальный e7fb2d5 усилил UITests (снимок аватара после ориентации, экран памяти с проверками), приложение и дизайн не менялись, повторный CI не запускался.
+
+Приватный комплект Дмитрия artifacts/private/v10.9.1/PlusOne-v10.9.1-Build26-personal-mac.zip, SHA-256 D1CB494BB54E47334900765DA1437090F81EA57DF04CD5DB0EDC4E06CD067402 — подтверждён (5 компонентов по SHA256SUMS). Не публикуется; возвращение Дмитрия — отдельная задача и не блокирует Build 26. Реальная акустика, камера, Bluetooth и Apple TTS на iPad NOT VERIFIED. Security Gate OPEN. Merge не выполнялся.
+
 ## 2026-12-17 · +ONE 10.9 Build 25 · Apple TTS · IPA готов
 
 Публичная ветка feature/v10.9-evening, коммит 0190db50b33ae497067df84f2df95a2d01bbd3c1. От dca355c отличается только runs-on macos-15. Единственный дополнительный gh workflow run ipad-ci.yml [49989914375](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49989914375) завершился success. Xcode 26.3, iPad (A16) arm64 26.2, xcodebuild test прошёл 206 модульных и 19 UI-тестов, пропусков и ошибок нет. 15 PNG в artifacts/run-49989914375/ipad.*/screenshots. Использовались имитации плеера и голосовых сценариев.
