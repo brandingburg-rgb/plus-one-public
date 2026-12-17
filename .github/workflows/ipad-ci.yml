@@ -20,7 +20,7 @@ jobs:
     # `macos-15-intel` ships the identical toolchain (Xcode 26.3 = 17C529,
     # iPad (A16)/iOS 26.2 simulator) and produces the same arm64 device build,
     # so use it to route around the arm64 capacity shortage.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     # Run 49303599587 hit 45 minutes during the device build after a cold boot.
     timeout-minutes: 75
     env:
