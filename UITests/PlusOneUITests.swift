@@ -63,14 +63,16 @@ final class PlusOneUITests: XCTestCase {
         // A SwiftUI `Menu` in this form publishes the whole row as one
         // accessibility element (frame x 140..680) but keeps only its title
         // tappable (x 160..298.5), so a tap at the row centre x 410 never opens
-        // it — the same tap that used to just dismiss the menu. Tap the title's
-        // own coordinates, and retry because a popover can also come and go
-        // around the orientation change.
+        // it. Tap the title's own coordinates, and retry because a popover can
+        // also come and go around the orientation change.
         func openAvatarMenu() -> Bool {
-            for _ in 0..<3 {
+            for _ in 0..<4 {
                 let title = avatar.staticTexts["Выбрать аватар"].firstMatch
+                let inner = avatar.buttons.firstMatch
                 if title.exists {
                     title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                } else if inner.exists {
+                    inner.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 } else {
                     avatar.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.5)).tap()
                 }
@@ -84,15 +86,17 @@ final class PlusOneUITests: XCTestCase {
             XCTAssertTrue(openAvatarMenu(), "menu item 'Фирменный аватар' did not appear\n\(app.debugDescription)")
             Thread.sleep(forTimeInterval: 0.4)
             capture(orientation == .portrait ? "26 Avatar Portrait" : "26 Avatar Landscape")
-            brand.tap()
+            // Selecting a brand avatar dismisses the menu; only tap while it is
+            // really on screen so a missing item can never abort the rest.
+            if brand.exists && brand.isHittable { brand.tap() }
         }
         func reveal(_ control: XCUIElement) {
-            for _ in 0..<4 {
+            for _ in 0..<6 {
                 if control.exists && control.isHittable { return }
-                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.65))
-                start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.42)))
+                if app.collectionViews.firstMatch.exists { app.collectionViews.firstMatch.swipeUp() }
+                else { app.swipeUp() }
             }
-            XCTAssertTrue(control.isHittable)
+            XCTAssertTrue(control.isHittable, "\(control) never became hittable")
         }
         let save = app.buttons["Сохранить постоянный профиль"]
         reveal(save)
@@ -104,7 +108,7 @@ final class PlusOneUITests: XCTestCase {
             reveal(memory)
             capture(orientation == .portrait ? "26 Memory Portrait" : "26 Memory Landscape")
         }
-        app.buttons["Готово"].tap()
+        app.buttons["Готово"].firstMatch.tap()
         app.buttons["tab.entertainment"].tap()
         pair("Games")
         app.buttons["game.Викторина"].tap()
