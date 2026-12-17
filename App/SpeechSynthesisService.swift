@@ -15,8 +15,20 @@ protocol SpeechSynthesizing: AnyObject {
     var onFailure: ((String) -> Void)? { get set }
     var isSpeaking: Bool { get }
     var voiceDescription: String { get }
+    /// Short engine name for diagnostics and the health report, for example
+    /// "Apple", "Дмитрий" or "mock". It must name the engine that really spoke
+    /// so an Apple-TTS fallback is never hidden behind a local-voice label.
+    var engineLabel: String { get }
+    /// Human-readable engine + voice label for the settings screen, shown once
+    /// a turn has actually spoken.
+    var displayLabel: String { get }
     func speak(_ text: String)
     func stop()
+}
+
+extension SpeechSynthesizing {
+    var engineLabel: String { "engine" }
+    var displayLabel: String { voiceDescription }
 }
 
 @MainActor
@@ -48,6 +60,15 @@ final class SpeechSynthesisService: NSObject, SpeechSynthesizing, AVSpeechSynthe
     }
 
     var hasRussianVoice: Bool { voice != nil }
+
+    /// The Apple system engine names itself so a local voice label can never
+    /// mask a fallback to AVSpeechSynthesizer.
+    var engineLabel: String { "Apple" }
+
+    var displayLabel: String {
+        guard let voice else { return "Apple · нет русского голоса" }
+        return "Apple · " + Self.voiceLabel(voice)
+    }
 
     init(language: String = "ru-RU") {
         self.preferredLanguage = language

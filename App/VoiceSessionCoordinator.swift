@@ -379,11 +379,11 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var conversationExpiry: Task<Void, Never>?
 
     var activeVoiceLabel: String? {
-        guard let apple = synthesis as? SpeechSynthesisService, let voice = apple.voice, health.ttsEngine != nil else { return nil }
-        return "Apple · " + SpeechSynthesisService.voiceLabel(voice)
+        guard health.ttsEngine != nil else { return nil }
+        return synthesis.displayLabel
     }
 
-    var activeEngine: String { synthesis is SpeechSynthesisService ? "Apple" : "mock" }
+    var activeEngine: String { synthesis.engineLabel }
     var healthSnapshot: VoiceHealth {
         var report = health
         report.signal = speech.inputReading
@@ -601,10 +601,12 @@ final class VoiceSessionCoordinator: ObservableObject {
         synthesis.onStart = { [weak self] in
             guard let self, self.state == .speaking else { return }
             self.speakingSince = ProcessInfo.processInfo.systemUptime
+            self.health.ttsEngine = self.synthesis.engineLabel
             if let apple = self.synthesis as? SpeechSynthesisService {
-                self.health.ttsEngine = "Apple"
                 self.health.systemVoice = apple.voice?.identifier.hasPrefix("com.apple.") == true ? apple.voice?.identifier : nil
-            } else { self.health.ttsEngine = "mock" }
+            } else {
+                self.health.systemVoice = nil
+            }
             self.mark("synthesisStartedMs")
             self.diagnostics.synthesis = "started \(self.synthesis.voiceDescription)"
             self.diagnostics.routeSpeech = self.audioSession.routeReport
@@ -1065,7 +1067,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                      policy: VoiceResponsePolicy = .confirming) -> VoiceSessionCoordinator {
         VoiceSessionCoordinator(
             speech: SpeechRecognitionService(allowsNetworkRecognition: allowsNetworkRecognition),
-            synthesis: SpeechSynthesisService(),
+            synthesis: SpeechSynthesisFactory.makeFromDefaults(),
             audioSession: SystemVoiceAudioSession(),
             policy: policy
         )

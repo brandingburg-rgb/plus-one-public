@@ -151,6 +151,8 @@ final class MockSpeechSynthesisService: SpeechSynthesizing {
     private(set) var stopped = 0
     var isSpeaking = false
     var voiceDescription = "ru-RU/mock"
+    var engineLabel = "mock"
+    var displayLabel = "mock · ru-RU/mock"
     /// When false, `speak` finishes automatically; when true the test calls
     /// `finishNow()`. Defaults to automatic for the UI flow.
     var autoFinish = true

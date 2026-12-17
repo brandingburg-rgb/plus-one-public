@@ -5406,6 +5406,7 @@ struct ContentView: View, MusicCommandHandling {
     @AppStorage(SpeechSynthesisService.voiceKey) private var selectedVoice = ""
     @AppStorage(SpeechSynthesisService.rateKey) private var speechRate = 1.0
     @AppStorage(SpeechSynthesisService.pitchKey) private var speechPitch = 1.0
+    @AppStorage(SpeechSynthesisFactory.localEnabledKey) private var localTTSEnabled = true
     @State private var hostProactive = false
     @State private var roster = EveningRoster.restore()
     @State private var guestsOpen = false
@@ -7165,6 +7166,9 @@ struct ContentView: View, MusicCommandHandling {
     private var plusikArea: some View {
         VStack(spacing: 6) {
             Text("Плюсик").oneType(.control).foregroundStyle(amber)
+            if localTTSEnabled && voice.activeEngine == "Apple" {
+                Text("Дмитрий не активен · резервный голос Apple").font(.caption).foregroundStyle(amber)
+            }
             if !displayedReply.isEmpty { replyBubble }
             SceneArt(name: "mascot_" + mascot)
                 .frame(maxHeight: 280).layoutPriority(-1)
@@ -7954,8 +7958,26 @@ struct ContentView: View, MusicCommandHandling {
                 Button("Сбросить настройки голоса") { selectedVoice = ""; speechRate = 1; speechPitch = 1 }
                 Text("Дополнительные голоса можно загрузить в системных настройках Универсального доступа, если они доступны для русского языка.").font(.footnote)
             }
+            Section("Локальный голос Дмитрий") {
+                Toggle("Использовать локальный голос", isOn: $localTTSEnabled)
+                Text(localVoiceStatus).font(.footnote)
+                Text("Голос Дмитрий работает на устройстве без сети. Переключатель применяется после перезапуска приложения.").font(.caption)
+            }
         }
         .navigationTitle("Голос Плюсика")
+    }
+
+    private var localVoiceStatus: String {
+        switch LocalVoiceSynthesis.availability() {
+        case .ready:
+            return voice.activeEngine == "Apple" ? "Сейчас говорит Apple. Для смены голоса перезапусти приложение." : "Дмитрий готов · \(LocalVoiceSpec.dmitri.voiceIdentifier)"
+        case .unavailable(let reason):
+            switch reason {
+            case "runtime-missing": return "Локальный движок не собран в этой сборке. Используется системный голос."
+            case "model-missing": return "Модель Дмитрия не найдена в приложении. Используется системный голос."
+            default: return "Модель Дмитрия не совпадает с утверждённой (\(reason)). Используется системный голос."
+            }
+        }
     }
 
     private var aiConfiguration: some View {
@@ -8160,7 +8182,13 @@ struct ContentView: View, MusicCommandHandling {
     private var voiceHealth: VoiceHealth {
         var health = voice.healthSnapshot
         health.quizPercent = test.quizPercent
-        health.selectedEngine = "Apple"
+        health.selectedEngine = localTTSEnabled ? "Дмитрий" : "Apple"
+        if localTTSEnabled && voice.activeEngine == "Apple" {
+            switch LocalVoiceSynthesis.availability() {
+            case .ready: health.fallbackReason = "restart-required"
+            case .unavailable(let reason): health.fallbackReason = String(reason.prefix(while: { $0 != ":" }))
+            }
+        }
         health.ttsEngine = voice.activeEngine
         let session = AVAudioSession.sharedInstance()
         health.audioMode = session.mode.rawValue
