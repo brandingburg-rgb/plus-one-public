@@ -6,7 +6,7 @@ v11.0: возвращён локальный голос Дмитрия за пр
 
 Локально (Windows, без сети): `node --test Tests/` — 87/87. `node bench/snapshot-check.mjs` на f677f20 — clean. Swift/XCTest, UI-тесты и Release/IPA ждут публичного CI. Живые Claude/DeepSeek и каталог RouterAI — ключ на iPad → NOT VERIFIED. Физический iPad NOT VERIFIED. Security Gate OPEN.
 
-Комплект Дмитрия: artifacts/private/v11.0/PlusOne-v11.0-Build27-personal-mac.zip, 130339493 байт, SHA-256 D53D3955C2A9ECFFD061FBEEF5A75FE3714EAAA32F5C4DC3453B934FF2319607. Не публикуется. Личный IPA (v11.0, 27) собирается на macOS скриптом scripts/personal-build27.sh.
+Комплект Дмитрия: artifacts/private/v11.0/PlusOne-v11.0-Build27-personal-mac.zip, 130349088 байт, SHA-256 304E882A0B9FF5C164720240F57CF2F8A643107CC3965CDCECE4DECD3AA91106. Не публикуется. Личный IPA (v11.0, 27) собирается на macOS скриптом scripts/personal-build27.sh.
 
 ## 2026-12-17 · 10.9.1 Build 26 · IPA готов и проверен, ожидает iPad
 
