@@ -59,15 +59,35 @@ final class PlusOneUITests: XCTestCase {
         add.tap()
         pair("Guest")
         let avatar = app.buttons["guest.avatar"]
-        if avatar.isHittable {
+        let brand = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Фирменный аватар")).firstMatch
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            Thread.sleep(forTimeInterval: 0.7)
             avatar.tap()
-            pair("Avatar")
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.12,dy: 0.18)).tap()
+            XCTAssertTrue(brand.waitForExistence(timeout: 5))
+            Thread.sleep(forTimeInterval: 0.4)
+            capture(orientation == .portrait ? "26 Avatar Portrait" : "26 Avatar Landscape")
+            brand.tap()
+        }
+        func reveal(_ control: XCUIElement) {
+            for _ in 0..<4 {
+                if control.exists && control.isHittable { return }
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.65))
+                start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5,dy: 0.42)))
+            }
+            XCTAssertTrue(control.isHittable)
         }
         let save = app.buttons["Сохранить постоянный профиль"]
-        if save.exists && !save.isHittable { app.swipeUp() }
-        if save.isHittable { save.tap(); pair("Memory") }
-        if app.buttons["Готово"].isHittable { app.buttons["Готово"].tap() }
+        reveal(save)
+        save.tap()
+        let memory = app.switches["Память на этом iPad"].firstMatch
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            Thread.sleep(forTimeInterval: 0.7)
+            reveal(memory)
+            capture(orientation == .portrait ? "26 Memory Portrait" : "26 Memory Landscape")
+        }
+        app.buttons["Готово"].tap()
         app.buttons["tab.entertainment"].tap()
         pair("Games")
         app.buttons["game.Викторина"].tap()
