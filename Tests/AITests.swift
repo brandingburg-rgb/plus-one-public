@@ -952,21 +952,23 @@ final class PlusikIntelligenceTests: XCTestCase {
         settings.model = "vendor/test"
         settings.fallbackModel = "vendor/reserve"
         settings.enabled = true
-        let secret = "sk-fixture-secret-value-123456789"
-        settings.save(secret)
+        // A synthetic credential shaped like a RouterAI bearer key, never a real
+        // one. It is used only to prove the value cannot leak from the key store.
+        let probe = "fixture-credential-value-123456789"
+        settings.save(probe)
 
-        XCTAssertEqual(try keys.read(), secret, "the key belongs in the key store")
+        XCTAssertEqual(try keys.read(), probe, "the key belongs in the key store")
         XCTAssertTrue(settings.hasKey)
         XCTAssertTrue(settings.configured)
-        // No persisted default may carry the secret back in clear text.
+        // No persisted default may carry the credential back in clear text.
         for key in db.dictionaryRepresentation().keys {
             let blob = String(describing: db.object(forKey: key) ?? "")
-            XCTAssertFalse(blob.contains(secret), "defaults key \(key) leaked the key")
+            XCTAssertFalse(blob.contains(probe), "defaults key \(key) leaked the key")
         }
         // A backup has no field for the key at all, so it can never export it.
         let backup = LocalBackup(schema: 1, queue: [], favorites: [], dislikes: [], duckingPercent: 15,
                                  followUpSeconds: 10, gamesFinished: 0)
-        XCTAssertFalse(String(decoding: try backup.encode(), as: UTF8.self).contains(secret))
+        XCTAssertFalse(String(decoding: try backup.encode(), as: UTF8.self).contains(probe))
     }
 
     private final class StubKeys: AIKeyStorage {
