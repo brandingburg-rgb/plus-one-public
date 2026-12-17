@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct DiagnosticTimeline {
     enum Kind: String, Codable {
+        case gameStarted, gameEnded
         case attempt, wakeCandidate, wakeConfirmed, wakeRevised, wakeTimeout, captureFailed
         case commandFinalized, duckRequested, followUpReady, followUpAccepted, followUpExpired
         case routed, actionConfirmed, silentSuccess, synthesisStarted, modelResponse, modelFailure
@@ -182,6 +183,10 @@ struct VoiceHealth: Encodable {
     var ttsEngine: String?
     var systemVoice: String?
     var contextTurns = 0
+    var contextClearReason: String?
+    var commandSource: String?
+    var selectedEngine: String?
+    var fallbackReason: String?
     var quizPercent: Int?
     var lastWindow: InputPulse.Window?
     var partialResults = 0
@@ -240,6 +245,16 @@ struct DiagnosticReport: Encodable {
     let wake: DiagnosticTimeline.Counters
     let session: DiagnosticTimeline.Session?
     let events: [DiagnosticTimeline.Event]
+    struct Evening: Encodable {
+        let started, ended, people: Int
+        let phase, game, camera, volumeReason: String
+        let activeLeases: [String]
+        let target, confirmed: Double?
+        let sessionFailure: String?
+        let questionSource: String?
+        let generated, rejectedRepeats, inputTokens, outputTokens: Int
+    }
+    var evening: Evening? = nil
 
     func encoded() throws -> Data {
         let encoder = JSONEncoder()

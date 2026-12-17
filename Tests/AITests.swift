@@ -19,6 +19,46 @@ final class LiveProviderTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testOneCompanyRequestAndOfflineFallback() async throws {
+        let suite = UUID().uuidString
+        let db = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { db.removePersistentDomain(forName: suite) }
+        let keys = MemoryKeys()
+        keys.value = "fixture-only"
+        var calls = 0
+        let settings = AISettings(keys: keys, defaults: db, transport: { request in
+            calls += 1
+            if calls == 1 { throw URLError(.notConnectedToInternet) }
+            return try self.answer("broken", at: XCTUnwrap(request.url))
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        let dealer = TableDealer()
+        var game = EntertainmentEngine()
+        for count in 1...2 {
+            for _ in 0..<3 {
+                dealer.start(category: 4, settings: settings) { round, usage in
+                    XCTAssertEqual(round.source, "local")
+                    game.start(.conversation, category: 4, people: 1, round: round, tokens: usage)
+                }
+            }
+            for _ in 0..<100 where dealer.loading { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(game.deck.count, 5)
+            for _ in 0..<5 { _ = game.repeatableQuestion; game.advance() }
+            XCTAssertEqual(game.phase, .finished)
+            XCTAssertEqual(calls,count)
+        }
+    }
+
+    func testQuotedNaturalReply() async throws {
+        let provider = RouterAIProvider(credentials: { ("fixture-only","vendor/test") }, transport: { req in
+            try self.answer("\"Вечер удался!\"", at: XCTUnwrap(req.url))
+        })
+        let result = try await provider.respond(to: .host("Как вечер?", allowedActions: [.answer,.clarify,.noAction]))
+        XCTAssertEqual(result.plan,[.answer("Вечер удался!")])
+    }
+
     private final class MemoryKeys: AIKeyStorage {
         var value: String?
         func read() throws -> String? { value }

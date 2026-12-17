@@ -21,6 +21,72 @@ final class PlusOneUITests: XCTestCase {
         add(attachment)
     }
 
+    func testFiveChangesAndThreeTabs() {
+        let app = launch()
+        for suffix in ["B","C","A","B","C"] {
+            let next = app.buttons["Следующий трек"]
+            XCTAssertTrue(next.waitForExistence(timeout: 8))
+            next.tap()
+            XCTAssertTrue(app.staticTexts["Тестовый трек " + suffix].waitForExistence(timeout: 6))
+        }
+        for tab in ["tab.karaoke","tab.entertainment","tab.music"] { app.buttons[tab].tap() }
+        XCTAssertTrue(app.staticTexts["Тестовый трек C"].exists)
+        XCTAssertTrue(app.buttons["Пауза"].exists)
+    }
+
+    func testBuild26Review() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--mock-playback","--review26","--voice-mock","--voice-phrase=пауза"]
+        app.launch()
+        defer { XCUIDevice.shared.orientation = .landscapeLeft }
+        func pair(_ name: String) {
+            for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+                XCUIDevice.shared.orientation = orientation
+                Thread.sleep(forTimeInterval: 0.65)
+                capture("26 " + name + (orientation == .portrait ? " Portrait" : " Landscape"))
+            }
+        }
+        XCTAssertTrue(app.buttons["voice.button"].waitForExistence(timeout: 10))
+        pair("Music")
+        app.buttons["voice.button"].tap()
+        XCTAssertTrue(app.staticTexts["voice.answer"].waitForExistence(timeout: 8))
+        pair("Bubble")
+        app.buttons["tab.karaoke"].tap()
+        pair("Karaoke")
+        app.buttons["evening.guests"].tap()
+        let add = app.buttons["guest.add"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.tap()
+        pair("Guest")
+        let avatar = app.buttons["guest.avatar"]
+        if avatar.isHittable {
+            avatar.tap()
+            pair("Avatar")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.12,dy: 0.18)).tap()
+        }
+        let save = app.buttons["Сохранить постоянный профиль"]
+        if save.exists && !save.isHittable { app.swipeUp() }
+        if save.isHittable { save.tap(); pair("Memory") }
+        if app.buttons["Готово"].isHittable { app.buttons["Готово"].tap() }
+        app.buttons["tab.entertainment"].tap()
+        pair("Games")
+        app.buttons["game.Викторина"].tap()
+        pair("Quiz setup")
+        app.buttons["entertainment.start"].tap()
+        pair("Question")
+        app.buttons["game.choice.1"].tap()
+        pair("Correct")
+        app.buttons["Следующий вопрос"].tap()
+        app.buttons["game.choice.0"].tap()
+        pair("Incorrect")
+        app.buttons["entertainment.finish"].tap()
+        pair("Results")
+        app.buttons["settings.menu"].tap()
+        let link = app.buttons["Голос и продолжение разговора"]
+        if !link.isHittable { app.swipeUp() }
+        if link.isHittable { link.tap(); pair("Voice") }
+    }
+
     func testEveningGuestsDoNotResetPlayback() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["Тестовый трек A"].waitForExistence(timeout: 10))

@@ -313,7 +313,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v10.9 · голос",
+            "+ONE v10.9.1 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -379,6 +379,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         return "Apple · " + SpeechSynthesisService.voiceLabel(voice)
     }
 
+    var activeEngine: String { synthesis is SpeechSynthesisService ? "Apple" : "mock" }
     var healthSnapshot: VoiceHealth {
         var report = health
         report.signal = speech.inputReading
@@ -639,7 +640,8 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     func partyInterruptionEnded() { scheduleWake() }
 
-    private func clearConversation() {
+    private func clearConversation(_ reason: String = #function) {
+        if !conversation.isEmpty { health.contextClearReason = reason }
         followUp.cancel()
         awaitingContinuation = false
         expectsShortReply = false
@@ -656,13 +658,13 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func renewConversation(now: Double) {
         if now >= conversationDeadline {
-            clearConversation()
+            clearConversation("idle-timeout")
         }
         if now >= modelDeadline {
             modelDeadline = now + 120
             modelRequests = 0
         }
-        conversationDeadline = now + 120
+        conversationDeadline = now + 600
     }
 
     func dismissOffer() {
@@ -690,9 +692,9 @@ final class VoiceSessionCoordinator: ObservableObject {
     private func expireConversationAfterIdle() {
         conversationExpiry?.cancel()
         conversationExpiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(120))
+            try? await Task.sleep(for: .seconds(600))
             guard !Task.isCancelled else { return }
-            self?.clearConversation()
+            self?.clearConversation("idle-timeout")
         }
     }
 
@@ -898,6 +900,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     private func beginWakeCandidate(now: Double) {
         guard wakeCandidate == nil else { return }
         let turn = beginTurn()
+        health.commandSource = "wake"
         eventOrigin = now
         diagnostics.timingOrigin = now
         wakeCandidate = turn
@@ -1078,6 +1081,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     private func beginTurn() -> UUID {
+        health.commandSource = "local"
         eventOrigin = nil
         let id = UUID()
         sessionID = id
@@ -1134,6 +1138,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         renewConversation(now: now)
         expireConversationAfterIdle()
         let id = beginTurn()
+        health.commandSource = "button"
         state = .requestingPermission
         Task { [weak self] in
             guard let self else { return }
@@ -1349,7 +1354,7 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     func cancel() {
-        let preserve = state == .speaking && !conversation.isEmpty
+        let preserve = !conversation.isEmpty
         endTurn(reason: "cancelled", allowResume: true, keepContext: preserve)
         if preserve { scheduleWake() }
     }
@@ -1406,7 +1411,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         gameReadback = false
         gameListening = false
         gamePresentation = nil
-        if !keepContext { clearConversation() }
+        if !keepContext { clearConversation(reason) }
         if let (command, before) = activeCommand { router?.abandon(command, before: before) }
         activeCommand = nil
         note(reason)

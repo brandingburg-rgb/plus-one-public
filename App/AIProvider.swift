@@ -371,6 +371,39 @@ final class RouterAIProvider: AIProvider {
         }
     }
 
+    func questions(category: Int, past: [String]) async throws -> ([String], AIUsage) {
+        let categories = PartyGame.conversation.categories
+        let (key, model) = try credentials()
+        guard categories.indices.contains(category), Self.validModel(model), key != model else { throw AIProviderError.notConfigured }
+        let current = now()
+        requests.removeAll { current - $0 >= 60 }
+        guard requests.count < 8 else { throw AIProviderError.rateLimited(retryAfter: nil) }
+        let avoid = past.suffix(12).map { TableRound.terms($0).sorted().prefix(4).joined(separator: " ") }.joined(separator: "; ")
+        let prompt = """
+        Составь пять живых вопросов на русском для взрослой компании, категория «\(categories[category])».
+        Пять разных тем и формулировок. Никаких заданий, секретов, интимных подробностей и персональных данных.
+        В каждом вопросе до 150 знаков и один знак вопроса в конце. Верни только JSON-массив пяти строк.
+        """
+        let body = try JSONSerialization.data(withJSONObject: ["model": model, "max_tokens": 480, "stream": false,
+            "messages": [["role":"system","content":prompt],["role":"user","content":"Не повторяй эти темы: " + avoid]]] as [String: Any])
+        var usage: AIUsage?
+        var success = false
+        requests.append(current)
+        defer { onExchange?(usage,success) }
+        let data = try await send(to: .completion, key: key, body: body)
+        guard let response = try JSONSerialization.jsonObject(with: data) as? [String:Any] else { throw AIProviderError.invalidResponse }
+        if let counts = response["usage"] as? [String:Any], let input = counts["prompt_tokens"] as? Int, let output = counts["completion_tokens"] as? Int {
+            usage = AIUsage(promptTokens: min(10_000_000,max(0,input)), completionTokens: min(10_000_000,max(0,output)))
+        }
+        guard let choice = (response["choices"] as? [[String:Any]])?.first,
+              (choice["finish_reason"] as? String ?? "stop") == "stop",
+              let message = choice["message"] as? [String:Any], let raw = message["content"] as? String,
+              raw.utf8.count <= 4096, !raw.contains(key),
+              let lines = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) else { return ([],usage ?? .zero) }
+        success = lines.count == 5 && lines.allSatisfy(TableRound.safe) && Set(lines).count == 5
+        return (lines,usage ?? .zero)
+    }
+
     func models() async throws -> [String] {
         struct Catalog: Decodable {
             struct Entry: Decodable { let id: String }
@@ -478,8 +511,12 @@ final class RouterAIProvider: AIProvider {
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AIProviderError.emptyResponse }
         guard raw.utf8.count <= 8192, !raw.contains(key) else { throw AIProviderError.invalidResponse }
         if request.dialogueOnly && Self.planJSON(raw) == nil {
-            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !SpokenReply.resemblesPayload(text),
+            var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.hasPrefix("\""), let plain = try? JSONDecoder().decode(String.self, from: Data(text.utf8)),
+               !plain.contains(key), !plain.contains("{"), !plain.contains("[") {
+                text = plain.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !text.isEmpty, !SpokenReply.resemblesPayload(text),
                   !text.hasPrefix("\""), !text.contains("\\"), !text.contains("```") else {
                 throw AIProviderError.malformedJSON
             }

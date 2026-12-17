@@ -214,8 +214,79 @@ final class EntertainmentTests: XCTestCase {
         let first = engine.card
         engine.advance()
         XCTAssertNotEqual(first, engine.card)
-        engine.advance()
+        XCTAssertEqual(engine.deck.count, 5)
+        for _ in 1..<5 { engine.advance() }
         XCTAssertEqual(engine.phase, .finished)
+    }
+
+    func testHistoryAndFivePerCategory() throws {
+        let suite = UUID().uuidString
+        let db = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { db.removePersistentDomain(forName: suite) }
+        for category in PartyGame.conversation.categories.indices {
+            XCTAssertGreaterThanOrEqual(Set(TableRound.bank[category]).count, 30)
+            var seen = Set<String>()
+            for _ in 0..<6 {
+                let round = TableRound.pick(category, past: TableRound.history(category, db), generated: nil)
+                XCTAssertEqual(round.lines.count, 5)
+                for line in round.lines {
+                    XCTAssertTrue(seen.insert(line).inserted)
+                    TableRound.show(line, category, db)
+                }
+            }
+            for i in 0..<55 { TableRound.show("Вопрос \(i)?", category, db) }
+            XCTAssertEqual(TableRound.history(category, db).count, 50)
+        }
+    }
+
+    func testBadAndRepeatedBatches() {
+        let lines = Array(TableRound.bank[0].prefix(5))
+        XCTAssertEqual(TableRound.pick(0, past: [], generated: lines).source, "LLM")
+        for invalid in [[], [" "], Array(repeating: lines[0], count: 5), lines + ["Лишний вопрос?"]] {
+            XCTAssertEqual(TableRound.pick(0, past: [], generated: invalid).source, "local")
+        }
+        let next = TableRound.pick(0, past: lines, generated: lines)
+        XCTAssertTrue(Set(next.lines).isDisjoint(with: lines))
+        XCTAssertGreaterThan(next.rejected, 0)
+        XCTAssertTrue(TableRound.similar("Какую смешную историю из детства ты помнишь?", "Какую забавную историю из детства ты помнишь?"))
+    }
+
+    func testStablePlayersAndTie() {
+        for n in [2,3,6] {
+            let guests = (0..<n).map { _ in EveningGuest(name: "Саша") }
+            var engine = EntertainmentEngine()
+            engine.start(.quiz, category: 8, people: n, participants: guests)
+            for guest in guests {
+                XCTAssertEqual(engine.players[engine.player].id, guest.id)
+                engine.answer(engine.card!.correct!)
+                engine.advance()
+                XCTAssertEqual(engine.points[guest.id], 1)
+            }
+            XCTAssertEqual(engine.leaders.count, n)
+        }
+    }
+
+    @MainActor
+    func testQuizOwnsMusicLevelUntilExit() {
+        let music = OneMusicLoginTest()
+        music.updateQuizLevel(10)
+        let first = music.duckingLease
+        XCTAssertNotNil(first)
+        let speech = music.reserveDuckingLease(percent: 15)
+        music.releaseDuckingLease(speech)
+        XCTAssertEqual(music.duckingLease, first)
+        XCTAssertEqual(music.quizPercent,10)
+        music.updateQuizLevel(nil)
+        XCTAssertNil(music.duckingLease)
+    }
+
+    func testAvatarFileLifecycle() throws {
+        let id = UUID()
+        let data = Data([4,5,6])
+        try AvatarStorage.write(data,id:id)
+        XCTAssertEqual(try Data(contentsOf: AvatarStorage.url(id)), data)
+        try AvatarStorage.write(nil,id:id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: AvatarStorage.url(id).path))
     }
 
     func testArtistCreditsDistinguishGroupAndCollaboration() {

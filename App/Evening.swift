@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import AVFoundation
 
 struct EveningGuest: Codable, Equatable, Identifiable {
     var id = UUID()
@@ -55,7 +56,10 @@ struct EveningRoster: Equatable {
         join(EveningGuest(name: "Гость \(serial)"))
     }
     mutating func join(_ guest: EveningGuest) {
-        if !guests.contains(where: { $0.id == guest.id }) { guests.append(guest) }
+        if !guests.contains(where: { $0.id == guest.id }) {
+            guests.append(guest)
+            if profiles.contains(where: { $0.id == guest.id }) { photos[guest.id] = try? Data(contentsOf: AvatarStorage.url(guest.id)) }
+        }
         selected = guest.id
         active = true
     }
@@ -109,6 +113,10 @@ struct EveningPanel: View {
     @Environment(\.dismiss) private var dismiss
     @State private var item: PhotosPickerItem?
     @State private var photoError = false
+    @State private var cameraGuest: EveningGuest?
+    @State private var gallery = false
+    @State private var brands = false
+    @State private var denied = false
 
     var body: some View {
         NavigationStack {
@@ -143,6 +151,15 @@ struct EveningPanel: View {
                 }
             }
             .navigationTitle("Гости")
+            .fullScreenCover(item: $cameraGuest) { guest in
+                AvatarCamera { image in
+                    if let image, roster.selected == guest.id { roster.photos[guest.id] = AvatarStorage.thumbnail(image) }
+                    cameraGuest = nil
+                }.ignoresSafeArea()
+            }
+            .alert("Камера недоступна", isPresented: $denied) {
+                Button("Понятно") {}
+            } message: { Text("Разреши доступ в настройках iPad или выбери фото из галереи.") }
             .toolbar { Button("Готово") { dismiss() } }
         }
     }
@@ -152,6 +169,26 @@ struct EveningPanel: View {
         let saved = roster.profiles.contains { $0.id == guest.id }
         return Section {
             TextField("Имя", text: binding.name)
+            Menu("Выбрать аватар") {
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Сделать фотографию") {
+                        Task { @MainActor in
+                            let granted = await AVCaptureDevice.requestAccess(for: .video)
+                            guard roster.selected == guest.id else { return }
+                            if granted { cameraGuest = guest } else { denied = true }
+                        }
+                    }
+                }
+                Button("Выбрать из галереи") { gallery = true }
+                Button("Фирменный аватар") { brands.toggle() }
+                if roster.photos[guest.id] != nil {
+                    Button("Удалить фотографию", role: .destructive) {
+                        roster.photos[guest.id] = nil
+                        if saved { do { try AvatarStorage.write(nil, id: guest.id) } catch { photoError = true } }
+                    }
+                }
+            }.accessibilityIdentifier("guest.avatar")
+            if brands {
             ScrollView(.horizontal) {
                 HStack {
                     ForEach([""] + EveningGuest.avatars, id: \.self) { avatar in
@@ -164,7 +201,10 @@ struct EveningPanel: View {
                     }
                 }.padding(3)
             }
-            PhotosPicker("Фото только на вечер", selection: $item, matching: .images)
+            }
+            Text(saved ? "Сохрани изменения для обновления фото профиля." : "Фото остаётся на iPad только на вечер или до сохранения профиля.")
+                .font(.caption)
+                .photosPicker(isPresented: $gallery, selection: $item, matching: .images)
                 .task(id: item) {
                     guard let item else { return }
                     defer { if self.item == item { self.item = nil } }
@@ -173,11 +213,7 @@ struct EveningPanel: View {
                         if !Task.isCancelled { photoError = true }
                         return
                     }
-                    let scale = 96 / max(1, min(image.size.width, image.size.height))
-                    let w = image.size.width * scale, h = image.size.height * scale
-                    roster.photos[guest.id] = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96)).jpegData(withCompressionQuality: 0.8) { _ in
-                        image.draw(in: CGRect(x: (96-w)/2, y: (96-h)/2, width: w, height: h))
-                    }
+                    roster.photos[guest.id] = AvatarStorage.thumbnail(image)
                     photoError = false
                 }
             if photoError { Text("Фото недоступно. Выбери другое.") }
@@ -198,15 +234,21 @@ struct EveningPanel: View {
                 }))
                 if guest.memory { TextField("Воспоминание или итог", text: binding.note, axis: .vertical) }
                 Button("Удалить профиль", role: .destructive) {
+                    do { try AvatarStorage.write(nil, id: guest.id) } catch { photoError = true; return }
                     roster.profiles.removeAll { $0.id == guest.id }
                     roster.remove(guest.id)
                 }
             }
-            Button(saved ? "Сохранить изменения" : "Сохранить постоянный профиль") { roster.save(guest) }
+            Button(saved ? "Сохранить изменения" : "Сохранить постоянный профиль") {
+                do {
+                    try AvatarStorage.write(roster.photos[guest.id], id: guest.id)
+                    roster.save(guest)
+                } catch { photoError = true }
+            }
                 .disabled(!guest.permanent.valid || (!saved && roster.profiles.count >= 24))
             Button("Убрать из компании") { roster.remove(guest.id) }
         } footer: {
-            Text("Без памяти сохраняются только имя и фирменный аватар. Для сохранения вкусов включи память и сохрани изменения. Выключение стирает память профиля.")
+            Text("Без памяти сохраняются только имя и аватар. Для сохранения вкусов включи память и сохрани изменения. Выключение стирает память профиля.")
         }
     }
 }
@@ -220,5 +262,58 @@ struct SceneArt: View {
         }
         .animation(reduce ? nil : .easeInOut(duration: 0.3), value: name)
         .accessibilityHidden(true)
+    }
+}
+
+struct AvatarCamera: UIViewControllerRepresentable {
+    let done: (UIImage?) -> Void
+    func makeCoordinator() -> Delegate { Delegate(done) }
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let camera = UIImagePickerController()
+        camera.sourceType = .camera
+        camera.mediaTypes = ["public.image"]
+        camera.cameraCaptureMode = .photo
+        if UIImagePickerController.isCameraDeviceAvailable(.front) { camera.cameraDevice = .front }
+        camera.allowsEditing = true
+        camera.delegate = context.coordinator
+        return camera
+    }
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+    final class Delegate: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let done: (UIImage?) -> Void
+        init(_ done: @escaping (UIImage?) -> Void) { self.done = done }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            done((info[.editedImage] ?? info[.originalImage]) as? UIImage)
+        }
+    }
+}
+
+enum AvatarStorage {
+    static func url(_ id: UUID) -> URL {
+        URL.applicationSupportDirectory.appending(path: "avatars").appending(path: id.uuidString + ".jpg")
+    }
+    static func write(_ data: Data?, id: UUID) throws {
+        let file = url(id)
+        let manager = FileManager.default
+        guard let data else {
+            if manager.fileExists(atPath: file.path) { try manager.removeItem(at: file) }
+            return
+        }
+        var dir = file.deletingLastPathComponent()
+        try manager.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try dir.setResourceValues(values)
+        try data.write(to: file, options: [.atomic,.completeFileProtection])
+    }
+    static func thumbnail(_ image: UIImage) -> Data {
+        let scale = 256 / max(1, min(image.size.width, image.size.height))
+        let w = image.size.width * scale, h = image.size.height * scale
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: 256, height: 256),format: format).jpegData(withCompressionQuality: 0.82) { _ in
+            image.draw(in: CGRect(x: (256-w)/2, y: (256-h)/2, width: w, height: h))
+        }
     }
 }

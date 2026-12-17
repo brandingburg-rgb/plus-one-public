@@ -763,7 +763,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v10.9 · поиск",
+            "+ONE v10.9.1 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -1500,6 +1500,7 @@ final class OneMusicLoginTest:
     func updateQuizLevel(_ percent: Int?) {
         guard quizPercent != percent else { return }
         quizPercent = percent
+        volumeReason = percent == nil ? "quiz-end" : "quiz-start"
         if let percent {
             let lease = reserveDuckingLease(percent: percent)
             quizLease = lease
@@ -1516,6 +1517,8 @@ final class OneMusicLoginTest:
     }
 
     func reserveDuckingLease(percent: Int) -> Int {
+        if let quizLease, quizPercent != nil { return quizLease }
+        if quizPercent == nil { volumeReason = "speech-start" }
         duckingSerial += 1
         duckingLease = duckingSerial
         duckingPercent = percent
@@ -1523,7 +1526,9 @@ final class OneMusicLoginTest:
     }
 
     func releaseDuckingLease(_ lease: Int) {
+        if quizLease == lease && quizPercent != nil { return }
         if duckingLease == lease {
+            if volumeReason != "quiz-end" { volumeReason = "speech-end" }
             duckingLease = nil
             duckingPercent = nil
         }
@@ -1537,6 +1542,7 @@ final class OneMusicLoginTest:
     func ducking(_ command: String, lease: Int) async -> MediaDuckingReport? {
         guard isWidget else { return nil }
         let token = generation
+        if quizLease != nil && ["clear","end"].contains(command) { return nil }
         let argument = command == "begin" ? duckingSeed : String(lease)
         let script = "JSON.stringify(window.__plusOneMediaProbe?.run('duck-\(command)', \(argument)) ?? null)"
         let result = try? await web.evaluateJavaScript(script)
@@ -1591,6 +1597,8 @@ final class OneMusicLoginTest:
     private(set) var sessionTrace: [PlayerTrace] = []
     private(set) var sessionStarts = 0
     private(set) var sessionFailures = 0
+    private(set) var failureReason: String?
+    private(set) var volumeReason = "initial"
     private var priorPoint: (Double, Double?)?
     private var observationPoint: (Double, Double?)?
     private var dispatchPath: PlayerTrace.Path?
@@ -1642,7 +1650,7 @@ final class OneMusicLoginTest:
         autoStartNavigation = nil
         attempt = value
         if value.result == .moving { sessionStarts += 1 }
-        else if value.result != .cancelled { sessionFailures += 1 }
+        else if value.result != .cancelled { sessionFailures += 1; failureReason = value.result?.rawValue }
         trace(.outcome)
         if value.result != .moving {
             revision += 1
@@ -5401,6 +5409,10 @@ struct ContentView: View, MusicCommandHandling {
     @State private var hostProactive = false
     @State private var roster = EveningRoster.restore()
     @State private var guestsOpen = false
+    @State private var expandedReply = false
+    @State private var headerWidth: CGFloat = 0
+    @State private var gamesStarted = 0
+    @State private var gamesEnded = 0
     @State private var historyOpen = false
     @State private var reaction = "welcome"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -6039,7 +6051,14 @@ struct ContentView: View, MusicCommandHandling {
                 screen = .entertainment
                 return entertainment.openQuizSetup()
             }
-            entertainment.start(game, category: game == .quiz ? 8 : 0, people: 2, length: game == .quiz ? 10 : nil)
+            if game == .conversation {
+                screen = .entertainment
+                if entertainment.phase == .playing { return "Игра уже идёт." }
+                entertainment = EntertainmentEngine()
+                entertainment.setupGame = .conversation
+                return "Выбери тему и нажми Начать игру."
+            }
+            entertainment.start(game, category: 0, people: max(2,roster.guests.count), participants: roster.guests)
             screen = .entertainment
             if game == .charades { return game.rules }
             return game.rules + " " + (entertainment.card?.spokenQuestion ?? "")
@@ -6068,7 +6087,7 @@ struct ContentView: View, MusicCommandHandling {
             if entertainment.game == .charades {
                 return entertainment.phase == .finished ? "Игра завершена." : "Следующий участник."
             }
-            return entertainment.card?.spokenQuestion ?? "Игра завершена."
+            return entertainment.repeatableQuestion.map { entertainment.turnIntro + $0 } ?? entertainment.summary
         default: return nil
         }
     }
@@ -6770,6 +6789,7 @@ struct ContentView: View, MusicCommandHandling {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+                .frame(width: 44,height: 44)
                 .accessibilityIdentifier("music.search.clear")
             }
 
@@ -6778,14 +6798,13 @@ struct ContentView: View, MusicCommandHandling {
                 .disabled(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
 
-        .padding(10)
+        .padding(.horizontal, 10).frame(minHeight: 44)
 
         .background(
             Color.white.opacity(0.06),
             in: RoundedRectangle(cornerRadius: 12)
         )
 
-        .padding(.horizontal, 20)
     }
 
     @ViewBuilder
@@ -7004,7 +7023,7 @@ struct ContentView: View, MusicCommandHandling {
         if voice.captureEngineRunning && voice.isCapturing { return "listening" }
         if voice.state == .thinking { return "thinking" }
         if voice.state == .speaking && voice.diagnostics.synthesis.hasPrefix("started") {
-            return voice.answer.localizedCaseInsensitiveContains("тост") ? "toast" : "speaking"
+            return "speaking"
         }
         if case .error = voice.state { return "confused" }
         if !reaction.isEmpty { return reaction }
@@ -7021,7 +7040,7 @@ struct ContentView: View, MusicCommandHandling {
 
     private var sceneBackdrop: some View {
         let name = screen == .karaoke ? "background-karaoke" :
-            (screen == .entertainment ? "background-entertainment" : (test.isPlaying ? cover : "background-music"))
+            (screen == .entertainment ? "background-entertainment" : "background-music")
         return wine.overlay {
             GeometryReader { size in
                 Image(name).resizable().scaledToFill()
@@ -7107,12 +7126,44 @@ struct ContentView: View, MusicCommandHandling {
             return String(repeating: "Длинный ответ ведущего. ", count: 15)
         }
         #endif
+        if voice.state == .cancelled || voice.isCapturing || voice.state == .thinking { return "" }
+        #if DEBUG && targetEnvironment(simulator)
+        if OneMusicLoginTest.usesMockPlayback { return voice.answer }
+        #endif
+        if voice.answer.isEmpty && reaction == "welcome" { return "Привет! Что послушаем?" }
         return voice.answer
+    }
+
+    private var replyBubble: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(displayedReply).font(.callout).lineLimit(2)
+                    .accessibilityIdentifier("voice.answer")
+                if displayedReply.count > 38 {
+                    Button { expandedReply = true } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44,height: 44)
+                    }.accessibilityLabel("Прочитать целиком")
+                }
+            }
+            .padding(8).foregroundStyle(OneDesign.Palette.textPrimary)
+            .background(OneDesign.Palette.surfaceWine, in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(amber.opacity(0.4)))
+            Rectangle().fill(OneDesign.Palette.surfaceWine).frame(width: 14,height: 14)
+                .rotationEffect(.degrees(45)).offset(y: -7)
+        }
+        .transition(.opacity)
+        .sheet(isPresented: $expandedReply) {
+            NavigationStack {
+                ScrollView { Text(displayedReply).oneType(.body).padding(24) }
+                    .navigationTitle("Плюсик").toolbar { Button("Готово") { expandedReply = false } }
+            }
+        }
     }
 
     private var plusikArea: some View {
         VStack(spacing: 6) {
             Text("Плюсик").oneType(.control).foregroundStyle(amber)
+            if !displayedReply.isEmpty { replyBubble }
             SceneArt(name: "mascot_" + mascot)
                 .frame(maxHeight: 280).layoutPriority(-1)
                 .shadow(color: amber.opacity(0.24), radius: 14)
@@ -7146,18 +7197,6 @@ struct ContentView: View, MusicCommandHandling {
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("voice.transcript")
-            }
-
-            if !displayedReply.isEmpty {
-                Text(displayedReply)
-                    .font(.callout)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.center)
-                    .padding(8)
-                    .background(OneDesign.Palette.surfaceWine, in: RoundedRectangle(cornerRadius: 16))
-                    .accessibilityIdentifier("voice.answer")
-                    .id(displayedReply).transition(.opacity)
             }
 
         }
@@ -7709,7 +7748,7 @@ struct ContentView: View, MusicCommandHandling {
 
             Image("BrandLogo").resizable().scaledToFit().frame(maxWidth: 122, maxHeight: 48)
                 .shadow(color: amber.opacity(0.25), radius: 8)
-                .accessibilityLabel("+ONE 10.9")
+                .accessibilityLabel("+ONE 10.9.1")
             Button { guestsOpen = true } label: {
                 HStack(spacing: -9) {
                     ForEach(roster.guests.prefix(3)) { guest in
@@ -7718,14 +7757,15 @@ struct ContentView: View, MusicCommandHandling {
                     Image(systemName: "person.badge.plus").frame(width: 44, height: 44)
                 }
             }.accessibilityLabel("Гости").accessibilityIdentifier("evening.guests")
-            if !roster.active {
+            if voice.state.isBusy { voiceStrip }
+            else if !roster.active {
                 Button("Начать вечер") {
                     roster.active = true
                     reaction = "welcome"
                     if !test.isPlaying && screen == .music && flow.intent == nil && queueNavigation.pending == nil { handlePlayButton() }
                 }.buttonStyle(.bordered)
             }
-            Spacer(minLength: 0)
+            if inlineSearch { searchBar.frame(minWidth: 270) } else { Spacer(minLength: 0) }
             Button { historyOpen = true } label: {
                 OneIcon(name: "history").frame(width: 44, height: 44)
             }.accessibilityLabel("История")
@@ -7743,7 +7783,7 @@ struct ContentView: View, MusicCommandHandling {
 
 
 
-            if wakeWord.enabled {
+            if wakeWord.enabled && !voice.state.isBusy {
                 Label(voice.state.isBusy ? voice.state.label : voice.partyCapture.label,
                       systemImage: voice.partyCapture == .wakeReady || voice.partyCapture == .followUp || voice.isCapturing
                         ? "mic.fill" : "mic.slash")
@@ -7889,6 +7929,7 @@ struct ContentView: View, MusicCommandHandling {
                 }
             }
             Section("Ведущий вечера") {
+                Text("Озвучка · " + voice.activeEngine)
                 Toggle("Плюсик может предложить тост, шутку или игру", isOn: $hostProactive)
                 Text("Иногда, в паузе после разговора, Плюсик один раз предложит тост, шутку или игру с учётом недавних обращений и того, что сейчас происходит. После отказа больше не предлагает до конца вечера. Фоновых запросов к модели нет.")
                     .font(.footnote)
@@ -8021,7 +8062,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v10.9 · воспроизведение",
+            "+ONE v10.9.1 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -8059,6 +8100,8 @@ struct ContentView: View, MusicCommandHandling {
     private var voiceHealth: VoiceHealth {
         var health = voice.healthSnapshot
         health.quizPercent = test.quizPercent
+        health.selectedEngine = "Apple"
+        health.ttsEngine = voice.activeEngine
         let session = AVAudioSession.sharedInstance()
         health.audioMode = session.mode.rawValue
         health.outputPorts = session.currentRoute.outputs.map { $0.portType.rawValue }
@@ -8071,12 +8114,28 @@ struct ContentView: View, MusicCommandHandling {
         return health
     }
 
+    private var eveningReport: DiagnosticReport.Evening {
+        let duck = test.snapshot?.ducking
+        var owners: [String] = []
+        if test.quizPercent != nil { owners.append("quiz") }
+        if duckingTurn != nil { owners.append("speech") }
+        return .init(started: gamesStarted, ended: gamesEnded, people: entertainment.players.count,
+                     phase: String(describing: entertainment.phase), game: entertainment.game.rawValue,
+                     camera: String(describing: AVCaptureDevice.authorizationStatus(for: .video)),
+                     volumeReason: test.volumeReason, activeLeases: owners,
+                     target: test.quizPercent == nil ? duck?.requested : (duck?.base).map { $0 * 0.1 },
+                     confirmed: duck?.readback, sessionFailure: test.failureReason,
+                     questionSource: entertainment.batch?.source, generated: entertainment.batch?.lines.count ?? 0,
+                     rejectedRepeats: entertainment.batch?.rejected ?? 0, inputTokens: entertainment.usage.promptTokens,
+                     outputTokens: entertainment.usage.completionTokens)
+    }
+
     private var diagnosticReport: DiagnosticReport {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.9",
-            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "22",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.9.1",
+            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "26",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
             capture: .init(microphoneAvailable: AVAudioApplication.shared.recordPermission == .granted,
@@ -8090,7 +8149,7 @@ struct ContentView: View, MusicCommandHandling {
                             navigationPending: queueNavigation.pending != nil, sessionTrace: test.sessionTrace,
                             sessionStarts: test.sessionStarts, sessionFailures: test.sessionFailures),
             router: .init(aiSettings.sessionUsage), completedGames: gamesFinished, wake: timeline.counters,
-            session: timeline.session, events: timeline.events)
+            session: timeline.session, events: timeline.events, evening: eveningReport)
     }
 
     private var diagnosticExportSection: some View {
@@ -8299,37 +8358,25 @@ struct ContentView: View, MusicCommandHandling {
     /// The pinned header: the +ONE top bar and, on the music screen, the search
     /// field. It is attached to the top safe area so the keyboard can never push
     /// it under the clock/date area.
+    private var inlineSearch: Bool { !test.showOriginal && screen == .music && headerWidth >= 1050 && !wakeWord.enabled && roster.guests.count < 3 }
     private var header: some View {
-        VStack(spacing: 10) {
-            topBar
-
-            Color.clear.frame(height: 34).overlay {
-                if voice.state.isBusy {
-                    HStack(spacing: 8) {
-                        Image(systemName: "waveform").foregroundStyle(amber)
-                        Text("Плюсик: \(voice.state.label)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("voice.header.state")
-                        Spacer()
-                        if voice.isCapturing { Button("Готово") { voice.stopListening() } }
-                        Button("Отменить") { voice.cancel() }
-                            .font(.caption)
-                            .buttonStyle(.bordered)
-                    }
-                    .padding(.horizontal, 20)
-                }
-            }
-
-            if !test.showOriginal && screen == .music {
-                searchBar
-            }
+        VStack(spacing: 4) {
+            topBar.frame(height: 48)
+            if !inlineSearch && !test.showOriginal && screen == .music { searchBar }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .frame(maxWidth: .infinity)
+        .background(GeometryReader { geo in
+            Color.clear.onChange(of: geo.size.width, initial: true) { _, width in headerWidth = width }
+        })
+        .padding(.horizontal, 14).padding(.vertical, 4)
         .background(wine)
+    }
+
+    private var voiceStrip: some View {
+        HStack {
+            Text(voice.state.label).font(.caption).accessibilityIdentifier("voice.header.state")
+            if voice.isCapturing { Button("Готово") { voice.stopListening() }.frame(minHeight: 44) }
+            Button("Отменить") { voice.cancel() }.frame(minHeight: 44)
+        }.buttonStyle(.bordered)
     }
 
     @ViewBuilder
@@ -8351,7 +8398,7 @@ struct ContentView: View, MusicCommandHandling {
                         }
                         controlButton("forward.end.fill", "Следующий трек") { perform(.next) }
                     }.padding(.horizontal)
-                    EntertainmentView(engine: $entertainment, speak: voice.presentGameSpeech,
+                    EntertainmentView(engine: $entertainment, roster: roster, settings: aiSettings, speak: voice.presentGameSpeech,
                                   stopVoice: voice.stopGameSpeech, voiceBusy: { voice.state.isBusy },
                                   waitingForAnswer: voice.waitingForGameAnswer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -8474,7 +8521,7 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private var quizLevel: Int? {
-        QuizLevel.target(visible: screen == .entertainment, quiz: entertainment.game == .quiz,
+        QuizLevel.target(visible: screen == .entertainment || entertainment.phase == .playing, quiz: entertainment.game == .quiz,
                          playing: entertainment.phase == .playing,
                          results: entertainment.phase == .finished && voice.state.isBusy,
                          speaking: voice.state == .speaking)
@@ -8513,7 +8560,8 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: quizLevel, initial: true) { _, level in test.updateQuizLevel(level) }
         .onChange(of: entertainment.phase) { previous, next in
-            if next == .playing { roster.active = true; voice.dismissOffer() }
+            if next == .playing { gamesStarted += 1; roster.active = true; voice.dismissOffer(); voice.diagnosticTimeline.record(.gameStarted) }
+            if previous == .playing { gamesEnded += 1; voice.diagnosticTimeline.record(.gameEnded) }
             if previous == .playing, next == .finished { gamesFinished = min(100_000, gamesFinished + 1) }
         }
         .onChange(of: test.snapshotSequence) { _, _ in observeMusicDucking() }

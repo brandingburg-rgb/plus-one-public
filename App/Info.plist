@@ -44,6 +44,8 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <key>NSCameraUsageDescription</key>
+    <string>Камера используется для создания фотографий участников вечера</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>+ONE использует микрофон, чтобы Плюсик слышал твои голосовые команды и управлял музыкой.</string>
     <key>NSSpeechRecognitionUsageDescription</key>

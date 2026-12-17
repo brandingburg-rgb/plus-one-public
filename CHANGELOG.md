@@ -1,3 +1,12 @@
+## 2026-12-17 · +ONE 10.9 Build 25 · Apple TTS · IPA готов
+
+Публичная ветка feature/v10.9-evening, коммит 0190db50b33ae497067df84f2df95a2d01bbd3c1. От dca355c отличается только runs-on macos-15. Единственный дополнительный gh workflow run ipad-ci.yml [49989914375](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/49989914375) завершился success. Xcode 26.3, iPad (A16) arm64 26.2, xcodebuild test прошёл 206 модульных и 19 UI-тестов, пропусков и ошибок нет. 15 PNG в artifacts/run-49989914375/ipad.*/screenshots. Использовались имитации плеера и голосовых сценариев.
+
+Release для устройства собран. gh api загрузил артефакт 17085729987, SHA-256 совпал с GitHub. scripts/package-ipad.ps1 и verify-109-ipa.mjs подтвердили CRC, совпадение Payload с CI, ресурсы, ARM64 iOS device, 0755, app.plusone.ipad, 10.9 (25), минимум iPadOS 17.0, отсутствие подписи и профиля. Итоговый файл artifacts/windows/PlusOne-iPadOS-v10.9-unsigned.ipa, 9408618 байт.
+SHA-256 EA4CE7D67B42F9AD96C2844144FCACCE2208E9FAED7B3F286396D3A0216B6513
+
+Следующий шаг — личная подпись Sideloadly и проверка на iPad. Реальные Яндекс Музыка, Bluetooth, микрофон и Apple TTS на устройстве NOT VERIFIED. Security Gate открыт. Merge не выполнялся.
+
 ## 2026-12-16 · +ONE 10.9 (25) · feature/v10.9-evening · код f2b09aa
 
 Три раздела сохраняют общий WKWebView. Добавлены сцены, история, мини-плеер, временная компания, явное сохранение профилей и отдельная память. В экспорт JSON профили входят только по выбору, без фото. Пожелания по исполнителям влияют на новый автоматический резерв. Ручная очередь сохраняет приоритет. Отказ ведущему действует до завершения вечера. Повтор вопроса Крокодила возвращает правила. Несинхронный текст листается по три строки.
