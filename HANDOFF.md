@@ -1,3 +1,13 @@
+## 2026-12-17 · 11.0 Build 27 · код и локальные проверки готовы, ожидает публичный CI и iPad
+
+Публичная ветка feature/v11.0-build27, база a315a7a, вершина f677f20. Коммиты: c22f8be, 4a378c3, 8c50b00, c6708ea, f677f20 (см. PROJECT_STATUS). Приватная .build/stage-c синхронизирована по App/Tests/проекту. Не смешивать ветки.
+
+v11.0: возвращён локальный голос Дмитрия за прежней фабрикой (`SpeechSynthesisFactory`, `#if canImport(SherpaOnnxC)`, публичная сборка остаётся на Apple TTS и честно это сообщает); добавлены «Интеллект Плюсика» (основная/резервная модель, проверка, ручной ID, персистентность, один управляемый резерв только на транспортной ошибке) и «Характер Плюсика» (5 характеров, мат, инициатива 0–100%, персонализированные значения по умолчанию). Единый системный промпт, память/копия без секретов.
+
+Локально (Windows, без сети): `node --test Tests/` — 87/87. `node bench/snapshot-check.mjs` на f677f20 — clean. Swift/XCTest, UI-тесты и Release/IPA ждут публичного CI. Живые Claude/DeepSeek и каталог RouterAI — ключ на iPad → NOT VERIFIED. Физический iPad NOT VERIFIED. Security Gate OPEN.
+
+Комплект Дмитрия: artifacts/private/v11.0/PlusOne-v11.0-Build27-personal-mac.zip, 130339493 байт, SHA-256 D6008B94CC55C15124BFE690F7020BB56A770533FBFA3019FB054E24E60BD631. Не публикуется. Личный IPA (v11.0, 27) собирается на macOS скриптом scripts/personal-build27.sh.
+
 ## 2026-12-17 · 10.9.1 Build 26 · IPA готов и проверен, ожидает iPad
 
 Публичная ветка feature/v10.9.1-company: проверенный CI коммит d19a538e3e01c11d63ad700c4bc3b1dc32f2ef83. Локальная вершина e7fb2d5 — только UITests/PlusOneUITests.swift; код приложения, проект и Tests байт-идентичны CI (git diff d19a538 e7fb2d5 -- App/ PlusOne.xcodeproj/ Tests/ пуст). Приватная .build/stage-c, ветка feature/v10.9.1-personal, код 105d0f5. Не смешивать ветки.
