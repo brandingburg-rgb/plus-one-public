@@ -7754,7 +7754,7 @@ struct ContentView: View, MusicCommandHandling {
 
             Image("BrandLogo").resizable().scaledToFit().frame(maxWidth: 122, maxHeight: 48)
                 .shadow(color: amber.opacity(0.25), radius: 8)
-                .accessibilityLabel("+ONE 10.9.1")
+                .accessibilityLabel("+ONE 11.0")
             Button { guestsOpen = true } label: {
                 HStack(spacing: -9) {
                     ForEach(roster.guests.prefix(3)) { guest in
@@ -8222,7 +8222,7 @@ struct ContentView: View, MusicCommandHandling {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "10.9.1",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "11.0",
             build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "26",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
