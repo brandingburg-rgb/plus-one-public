@@ -60,11 +60,28 @@ final class PlusOneUITests: XCTestCase {
         pair("Guest")
         let avatar = app.buttons["guest.avatar"]
         let brand = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Фирменный аватар")).firstMatch
+        // A SwiftUI `Menu` in this form publishes the whole row as one
+        // accessibility element (frame x 140..680) but keeps only its title
+        // tappable (x 160..298.5), so a tap at the row centre x 410 never opens
+        // it — the same tap that used to just dismiss the menu. Tap the title's
+        // own coordinates, and retry because a popover can also come and go
+        // around the orientation change.
+        func openAvatarMenu() -> Bool {
+            for _ in 0..<3 {
+                let title = avatar.staticTexts["Выбрать аватар"].firstMatch
+                if title.exists {
+                    title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                } else {
+                    avatar.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.5)).tap()
+                }
+                if brand.waitForExistence(timeout: 3) { return true }
+            }
+            return brand.exists
+        }
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
             Thread.sleep(forTimeInterval: 0.7)
-            avatar.tap()
-            XCTAssertTrue(brand.waitForExistence(timeout: 5))
+            XCTAssertTrue(openAvatarMenu(), "menu item 'Фирменный аватар' did not appear\n\(app.debugDescription)")
             Thread.sleep(forTimeInterval: 0.4)
             capture(orientation == .portrait ? "26 Avatar Portrait" : "26 Avatar Landscape")
             brand.tap()
