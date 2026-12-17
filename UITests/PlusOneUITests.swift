@@ -61,11 +61,12 @@ final class PlusOneUITests: XCTestCase {
         let avatar = app.buttons["guest.avatar"]
         let brand = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Фирменный аватар")).firstMatch
         // A SwiftUI `Menu` in this form publishes the whole row as one
-        // accessibility element (frame x 140..680) but keeps only its title
-        // tappable (x 160..298.5), so a tap at the row centre x 410 never opens
-        // it. Tap the title's own coordinates, and retry because a popover can
-        // also come and go around the orientation change.
+        // accessibility element but keeps only its title tappable, so a tap at
+        // the row centre never opens it. Tap the title's own coordinates, and
+        // retry because a popover can also come and go around the orientation
+        // change.
         func openAvatarMenu() -> Bool {
+            if brand.exists { return true }
             for _ in 0..<4 {
                 let title = avatar.staticTexts["Выбрать аватар"].firstMatch
                 let inner = avatar.buttons.firstMatch
@@ -83,10 +84,16 @@ final class PlusOneUITests: XCTestCase {
         // On iPad a Menu is a popover with a full-screen dismiss region, so a
         // tap outside closes it. Do not tap the item itself: when the popover
         // element's frame is not resolvable, reading `isHittable` fails the
-        // test with "Activation point invalid". Dismiss from the outside, as
-        // the previously green Build 26 test did.
+        // test with "Activation point invalid". Dismiss from the outside and
+        // verify it actually closed, retrying at another point if needed.
         func dismissAvatarMenu() {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.18)).tap()
+            let outside = [CGVector(dx: 0.12, dy: 0.18), CGVector(dx: 0.9, dy: 0.9)]
+            for _ in 0..<3 {
+                for point in outside {
+                    app.coordinate(withNormalizedOffset: point).tap()
+                    if !brand.exists { return }
+                }
+            }
         }
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
