@@ -1,3 +1,15 @@
+## 2026-12-21 · 11.0.1 Build 28 · CI пройден по коду, неподписанный IPA готов, ожидает iPad
+
+Публичная ветка feature/v11.0.1-build28, база Build 27 ddf67cb, вершина 7e0cc94. Коммиты: a9b8a71 (логика Build 28), 2366ddd (версия), 691239b (ViewBuilder + BOM), 7e0cc94 (две регрессии первого прогона). Не смешивать ветки. Приватная .build/stage-c синхронизирована по App (две правки 7e0cc94).
+
+CI [50787818870 attempt 2](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/50787818870) (commit 7e0cc94, macos-15-intel, Xcode 26.3, iPad (A16) iOS 26.2): 254 модульных теста — 0 провалов; UTF-набор — единственный провал — пре-существующий флаки `testBuild26Review` (не регрессия). Release для физического iPad — success, `platform IOS`, `minos 17.0`. Оба целевых регрессионных теста (`testBargeButtonAndMalformedTurnKeepLastConfirmedExchange`, `testDislikeOnPausePersistsAndCanBeRemovedInSettings`) проходят.
+
+Неподписанный IPA: artifacts/windows/PlusOne-iPadOS-v11.0.1-unsigned.ipa, 14 565 944 байт, SHA-256 642EAC0E37B43DC854B557FAE7B76619DB8ED47587D56B8699884EBF2B267D06. verify-1101-ipa.mjs: CRC OK, Payload и бинарник побайтово совпадают с CI, ARM64 iOS device, 0755, app.plusone.ipad, 11.0.1 (28), iPadOS 17.0, iPad-only, права камеры/микрофона/речи, AppIcon + Assets.car, PartyQuizBank.json (150 вопросов), GoogleSans, без подписи/профиля/шифрования, без приватных компонентов Дмитрия. Файл открыт в Проводнике.
+
+Локально (Windows, без сети): `node --test Tests/*.mjs` — 87/87; Tree-sitter 34/34 Swift; pbxproj-integrity OK; snapshot CLEAN. Живые Claude/DeepSeek, каталог RouterAI, Bluetooth, микрофон и Apple TTS на устройстве NOT VERIFIED. Физический iPad NOT VERIFIED. Security Gate OPEN.
+
+Дальше: личная подпись Sideloadly и приёмка на iPad по чек-листу TASK.md (музыка/очередь/два гостя, голос BMW-пауза и уточнение, ведущий/тост, викторина 10% в паузах, вход/отказ, караоке, поиск). Дмитрий — отдельный трек (приватный комплект, личный Mac).
+
 ## 2026-12-17 · 11.0 Build 27 · код и локальные проверки готовы, ожидает публичный CI и iPad
 
 Публичная ветка feature/v11.0-build27, база a315a7a, вершина f677f20. Коммиты: c22f8be, 4a378c3, 8c50b00, c6708ea, f677f20 (см. PROJECT_STATUS). Приватная .build/stage-c синхронизирована по App/Tests/проекту. Не смешивать ветки.

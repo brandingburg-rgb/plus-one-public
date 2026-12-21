@@ -91,10 +91,11 @@
 - `design/` — визуальные материалы владельца (`01_Logo` … `09_Backgrounds`), интеграция ждёт отдельной команды.
 - `incoming/` — оригинал пользовательского TXT v10 (в `.gitignore`, не коммитится). `incoming/README.md` — описание.
 - `reference/` и `reference/legacy/` — старые версии v7–v9 только для сравнения.
-- `artifacts/` — результаты CI и локальные IPA (в `.gitignore`). Актуальный пакет: `artifacts/windows/PlusOne-iPadOS-v10.4-unsigned.ipa`.
+- `artifacts/` — результаты CI и локальные IPA (в `.gitignore`). Актуальный пакет: `artifacts/windows/PlusOne-iPadOS-v11.0.1-unsigned.ipa` (11.0.1, Build 28, SHA-256 `642EAC0E…`).
 - `.agents/skills/` — проектные навыки: `plusone-ios-development`, `plusone-lyrics-debug`, `plusone-ci-qa`, `plusone-design-review`, `plusone-project-handoff`.
 
 ## Проверенная точка
+- Актуальная веха — **v11.0.1 Build 28** (ветка `feature/v11.0.1-build28`, код `7e0cc94`). CI [50787818870](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/50787818870): 254 модульных теста 0 провалов, Release для устройства success, единственный провал в UTF — пре-существующий флаки `testBuild26Review`. Неподписанный IPA `artifacts/windows/PlusOne-iPadOS-v11.0.1-unsigned.ipa`, 14 565 944 байт, SHA-256 `642EAC0E37B43DC854B557FAE7B76619DB8ED47587D56B8699884EBF2B267D06`. Физический iPad NOT VERIFIED.
 - Принятая физически контрольная версия — **v10.5.6** (ветка `feature/v10.5.6-persistent-audio-session`, код `06d7fe4`, метка `v10.5.6-recovery-point`). Приёмка 07.12.2026: 18 PASS, 0 FAIL, 0 BLOCKED. Последний коммит сверяй через `git log -1 --oneline`.
 - Текущая рабочая ветка Stage C — `feature/v10.6-live-ai-host` в `brandingburg-rgb/plus-one-public`. Приватный архив — `brandingburg-rgb/plus-one`. Базовая контрольная точка Stage B — `v10.6-stageB-recovery-point` (`c39b3f5`, 164 теста). [Отчёт Stage B](docs/V10_6_STAGE_B_REPORT.md) · [Отчёт Stage C](docs/V10_6_STAGE_C_REPORT.md)
 - CI v10.5.6: 47793853634 (99 модульных + 16 UI-тестов, Release для устройства). Локальный IPA v10.5.6: `artifacts/windows/PlusOne-iPadOS-v10.5.6-unsigned.ipa`, SHA-256 `53C29EB131FBA198C27DFC1EE69FD0EA26EB623A0DE50899EA35EC64ECF1D8B4`.
