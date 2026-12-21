@@ -1,4 +1,4 @@
-import AVFoundation
+﻿import AVFoundation
 import Combine
 import Foundation
 
@@ -316,7 +316,7 @@ struct VoiceDiagnostics: Equatable {
 
     var text: String {
         [
-            "+ONE v11.0 · голос",
+            "+ONE v11.0.1 · голос",
             "voiceTurnID=\(sessionID) events=\(events.joined(separator: " → "))",
             "microphone=\(microphone)",
             "speech=\(speechPermission)",
@@ -342,20 +342,41 @@ struct VoiceDiagnostics: Equatable {
 }
 
 struct VoiceEndpoint {
-    var silence: TimeInterval = 1.45
+    /// BUG-006: the silence window was raised from 1.45 s and, more importantly,
+    /// is no longer driven by raw audio energy alone. A natural pause between
+    /// words is common speech and must not end the turn; only a pause after
+    /// which neither audio nor recognized text moved closes it.
+    var silence: TimeInterval = 2.6
     var noSpeech: TimeInterval = 5
-    var maximum: TimeInterval = 14
+    /// BUG-006: the absolute ceiling was raised so a longer, calmly-spoken
+    /// command is not cut off mid-sentence. It remains a safety ceiling.
+    var maximum: TimeInterval = 20
     var finalWait: TimeInterval = 2
     var poll: TimeInterval = 0.1
     var commandWait: TimeInterval = 18
     var lastSound: TimeInterval?
+    /// The last moment recognized text changed. Counted together with
+    /// `lastSound` so a quiet continuation keeps the turn open (BUG-006).
+    var lastText: TimeInterval?
     var interactionLimit: TimeInterval = 55
     var retryLimit = 2
 
+    /// The turn is still alive while *either* audio or recognized text moved
+    /// recently. Raw energy alone would end early on a quiet phrase; text alone
+    /// would end early on a loud but silent room, so both are considered.
+    private func lastActivity() -> TimeInterval? {
+        switch (lastSound, lastText) {
+        case let (sound?, text?): return max(sound, text)
+        case let (sound?, nil): return sound
+        case let (nil, text?): return text
+        default: return nil
+        }
+    }
+
     func reason(now: TimeInterval, since start: TimeInterval, hasText: Bool) -> String? {
         if now - start >= maximum { return "absolute-limit" }
-        if let lastSound, hasText, now - lastSound >= silence { return "silence" }
-        if lastSound == nil, !hasText, now - start >= noSpeech { return "no-speech" }
+        if let last = lastActivity(), hasText, now - last >= silence { return "silence" }
+        if lastActivity() == nil, !hasText, now - start >= noSpeech { return "no-speech" }
         return nil
     }
 }
@@ -504,7 +525,15 @@ final class VoiceSessionCoordinator: ObservableObject {
     /// waiting moment immediately.
     var hostEnabled = false {
         didSet {
-            guard !hostEnabled else { return }
+            guard !hostEnabled else {
+                // AI-002: switching the host on is itself a suitable moment to
+                // arm the one bounded pause. Previously the host only armed
+                // after a spoken turn, so a quiet evening of music alone never
+                // got its suggestion. `armHostMoment` still requires foreground
+                // and initiative and stays a single, cancellable wait.
+                armHostMoment()
+                return
+            }
             hostTimer?.cancel()
             hostPending = nil
         }
@@ -520,6 +549,9 @@ final class VoiceSessionCoordinator: ObservableObject {
     /// Best-effort check for an active party game, injected by the UI layer.
     var localMemory: (() -> String)?
     var isGameActive: (() -> Bool)?
+    /// AI-001: injected by the UI layer. It returns the compact evening snapshot
+    /// (names, queue, tastes, game) the model receives as context before a turn.
+    var companyContext: (() -> VoiceCompanyContext)?
     /// Opens the quiz for an accepted game offer; injected by the UI layer.
     var hostOpenGame: (() -> String?)?
     private var lastSubject = ""
@@ -527,6 +559,9 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var hostOffered = false
     private var hostDeclined = false
     private var hostPending: HostOffer?
+    /// AI-003: rotates the local toast/joke reserve so a direct request never
+    /// answers twice with the same sentence.
+    private var hostLineIndex = 0
     /// A one-shot wait for a quiet pause after an answered turn. The host
     /// speaks only when this fires and no new turn began meanwhile, so an
     /// ordinary conversation is never interrupted.
@@ -868,8 +903,10 @@ final class VoiceSessionCoordinator: ObservableObject {
         context.musicPlaying = router?.observePlayback()?.playing ?? false
         guard let offer = ProactiveHost.offer(for: context,
                                               alreadyOffered: hostOffered,
-                                              declined: hostDeclined) else { return }
+                                              declined: hostDeclined,
+                                              index: hostLineIndex) else { return }
         hostOffered = true
+        hostLineIndex += 1
         hostPending = offer
         suspendWake()
         let id = beginTurn()
@@ -1122,6 +1159,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         originalMusic = nil
         confirmedMusic = nil
         endpoint.lastSound = nil
+        endpoint.lastText = nil
         audioOwned = false
         duckOwned = false
         keepMusicStopped = false
@@ -1220,6 +1258,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         recognitionID = captureID
         recognizedText = ""
         endpoint.lastSound = nil
+        endpoint.lastText = nil
         diagnostics.endpoint = "—"
         diagnostics.partials = 0
         diagnostics.finalReceived = false
@@ -1356,6 +1395,10 @@ final class VoiceSessionCoordinator: ObservableObject {
             guard let self else { return }
             try? await Task.sleep(for: .seconds(self.endpoint.finalWait))
             guard !Task.isCancelled, self.recognitionID == id, self.state == .finalizing else { return }
+            // A missing final is never turned into an executed partial: a
+            // truncated phrase could run a command the person did not finish
+            // (BUG-006 root cause is the silence window, fixed in VoiceEndpoint,
+            // not a shortcut that guesses from a partial).
             self.health.lastEnd = .finalTimeout
             self.diagnostics.lastError = "final-timeout"
             self.note("final-timeout")
@@ -1444,6 +1487,10 @@ final class VoiceSessionCoordinator: ObservableObject {
         if !isFinal {
             health.partialResults += 1
             diagnostics.partials += 1
+            // BUG-006: any recognized text counts as activity, so a natural
+            // pause between words does not close the turn while speech is still
+            // being decoded.
+            if !text.isEmpty { endpoint.lastText = ProcessInfo.processInfo.systemUptime }
             if isCapturing { state = .recognizing }
             return
         }
@@ -1585,6 +1632,18 @@ final class VoiceSessionCoordinator: ObservableObject {
             disableParty?()
             return
         }
+        // AI-003: a direct request for a toast or a joke is answered locally from
+        // a varied reserve when no model is configured — a single canned line is
+        // not acceptable. With a configured model the same request still flows to
+        // it, so the answer stays fresh and in character.
+        if let kind = HostMaterial.directRequest(VoiceIntentParser.normalize(text)),
+           aiSettings?.configured != true {
+            hostLineIndex += 1
+            diagnosticTimeline.record(.localCommand)
+            continueAfterAnswer = partyEnabled
+            speak(HostMaterial.line(for: kind, index: hostLineIndex).onAccept)
+            return
+        }
         guard let aiHost, let settings = aiSettings else { run(VoiceIntentParser.parse(text)); return }
         let route = IntentRouter.route(text)
         if case let .local(intent) = route {
@@ -1609,15 +1668,30 @@ final class VoiceSessionCoordinator: ObservableObject {
         aiHost.allowsModel = true
         diagnostics.intelligence = "character=\(settings.personality.character.rawValue) profanity=\(settings.personality.profanity.rawValue) initiative=\(settings.personality.initiative) primary=\(PlusikModelCatalog.title(settings.model)) reserve=\(settings.fallbackModel.isEmpty ? "—" : PlusikModelCatalog.title(settings.fallbackModel))"
         conversation.currentTrack = router?.observePlayback().flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
-        var allowed: Set<AIActionKind> = [.answer, .clarify, .noAction]
+        // AI-001: widen the model's menu from a fixed phrase gate to the full
+        // validated action set, so a free or compound phrase is understood and
+        // the model chooses among real actions instead of following a phrase
+        // list. Safe read-only actions (answer/clarify/noAction) are always
+        // allowed; the transport/selection kinds are allowed for every model
+        // turn so a wish, an unclear request and a hard search can all be acted
+        // on meaningfully. Every returned step still crosses `ActionValidator`
+        // (allow-list, single step, no empty/duplicate search) before it runs.
+        let allowed: Set<AIActionKind> = [
+            .answer, .clarify, .noAction,
+            .startMusic, .pause, .resume, .next, .previous, .like, .dislike,
+            .playQuery, .queueQuery, .musicSelection,
+        ]
         let normalized = VoiceIntentParser.normalize(text)
-        if route == .model(.musicWish) || ["а теперь музыку", "нет не эту", "нет другую", "нет давай "].contains(where: normalized.hasPrefix) {
-            allowed.insert(.musicSelection)
-        } else if route == .model(.hardSearch) ||
-            ["поставь ", "включи ", "добавь "].contains(where: normalized.hasPrefix) {
-            allowed.formUnion([.playQuery, .queueQuery])
-        }
         var promptContext = conversation
+        if let company = companyContext?() {
+            promptContext.companyNames = company.names
+            promptContext.guestDetails = company.guestDetails
+            promptContext.queuedArtists = company.queuedArtists
+            promptContext.likedArtists = company.likedArtists
+            promptContext.dislikedArtists = company.dislikedArtists
+            promptContext.gameActive = company.gameActive
+            if let override = company.overrideTrack { promptContext.currentTrack = override }
+        }
         let continuation = ["а ", "у них ", "какая у них ", "расскажи подробнее", "подробнее"].contains(where: normalized.hasPrefix)
         if continuation && !lastSubject.isEmpty && !promptContext.turns.contains(where: { $0.text == lastSubject }) {
             promptContext.turns.insert(ConversationTurn(role: .person, text: lastSubject), at: 0)
@@ -1674,6 +1748,18 @@ final class VoiceSessionCoordinator: ObservableObject {
                         }
                         self.finishSilently()
                     }
+                // AI-001: the model may now pick a transport action from the real
+                // menu (a free "сделай повеселее / останови это / верни" phrase),
+                // not only answer/clarify. Each runs through the same typed
+                // `VoiceIntent` path the local command uses, so its own safety
+                // guards and honest confirmations still apply.
+                case .startMusic: self.run(.playMusic)
+                case .pause: self.run(.pause)
+                case .resume: self.run(.resume)
+                case .next: self.run(.next)
+                case .previous: self.run(.previous)
+                case .like: self.run(.like)
+                case .dislike: self.run(.dislike)
                 default: self.finishSilently()
                 }
             case let .fallback(reason, _, _):

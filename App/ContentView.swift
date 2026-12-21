@@ -1,4 +1,4 @@
-import SwiftUI
+﻿import SwiftUI
 import WebKit
 import Combine
 import Foundation
@@ -249,10 +249,20 @@ enum SearchOrigin: String {
 /// public catalog search results that +ONE already receives from the same
 /// search it uses for manual queries.
 struct MusicRecommender {
-    static let starterArtists = ["Imagine Dragons", "Баста", "Miyagi", "Eminem"]
+    /// BUG-011: a neutral, varied set of fallback artists for a brand-new party
+    /// when no guest taste is known yet. The owner's explicitly disliked
+    /// Imagine Dragons seed was removed from production: no artist is hardcoded
+    /// as a permanent starter, and the previous starter placeholder was the
+    /// cause of "постоянно стартует Imagine Dragons".
+    static let starterArtists = ["Баста", "Miyagi", "Eminem", "Кино"]
     static let starterQueries = starterArtists
     static let discoveryQueries = ["поп хиты 2000-х", "рэп хиты 2010-х", "рок 90-х", "инди поп хиты"]
-    static let otherArtists = ["Кино", "Земфира", "Linkin Park", "Daft Punk", "Adele", "Oxxxymiron"]
+    static let otherArtists = ["Земфира", "Linkin Park", "Daft Punk", "Adele", "Oxxxymiron", "Сплин"]
+
+    /// BUG-011: the owner's own default block-list for automatic recommendations
+    /// only. It is a preference, not a global ban — a manual search or a direct
+    /// artist request still finds these artists. Normalized for comparison.
+    static let defaultBlockedArtists: Set<String> = ["imagine dragons"]
 
     /// Titles that usually mean an instrumental, a karaoke track or a cover.
     private static let unwantedTitleMarkers = [
@@ -297,11 +307,17 @@ struct MusicRecommender {
         favoriteArtists: Set<String>,
         limit: Int,
         queryArtist: String? = nil,
-        dislikedIDs: Set<UInt64> = []
+        dislikedIDs: Set<UInt64> = [],
+        blockedArtists blocked: Set<String> = MusicRecommender.defaultBlockedArtists
     ) -> [CatalogTrack] {
 
         guard limit > 0 else { return [] }
 
+        // BUG-011: the owner's own block-list applies to automatic
+        // recommendations only. An explicit artist request (queryArtist) is a
+        // manual choice, so the block-list never hides an artist the person
+        // asked for by name. Entries are compared normalized.
+        let blockedByOwner = queryArtist == nil ? Set(blocked.map(normalize)) : []
         let blockedArtists = Set(recentArtists.prefix(2).map(normalize))
         let spoken = CatalogContent.spokenSeries(in: candidates)
         let excludedIDs = Set(excluded.map(\.trackID))
@@ -318,6 +334,7 @@ struct MusicRecommender {
                   isLikelyVocalOriginal(candidate.title) else { return false }
             if let queryArtist, !candidate.matchesArtist(queryArtist) { return false }
             let artist = normalize(candidate.artist)
+            if blockedByOwner.contains(artist) { return false }
             if respectArtistGuard, blockedArtists.contains(artist) { return false }
             // Only a genuinely accepted candidate is remembered, so the relaxed
             // second pass can still admit a skipped artist.
@@ -525,24 +542,40 @@ struct SmartFlow {
     var isDiscovering: Bool { state == .discovering }
     var canAttempt: Bool { state != .exhausted && attempts < Self.attemptLimit }
 
-    /// Rotates through the starter queries so repeated refills vary.
-    mutating func nextQuery(favorites: Set<String> = [], history: [String] = []) -> String {
+    /// Rotates through the starter queries so repeated refills vary. BUG-011:
+    /// when the company has known favourites, the first automatic query starts
+    /// from that real taste instead of a fixed placeholder artist, so a new
+    /// party begins from the first active guest's taste rather than always from
+    /// the same hardcoded artist.
+    mutating func nextQuery(favorites: Set<String> = [], history: [String] = [], tastes: [String] = []) -> String {
         let index = queryIndex
         queryIndex += 1
         let slot = index % Self.attemptLimit
         let rotation = index / Self.attemptLimit
         let query: Query
+        let companyFavorites = favorites.sorted()
         switch slot {
         case 0, 1:
-            let artists = MusicRecommender.starterArtists
-            let artist = artists[(slot + rotation * 2) % artists.count]
-            query = Query(text: artist, artist: artist, group: "starter")
+            // BUG-005: when the active company has known tastes, rotate through
+            // *each guest's own* ordered taste instead of a fixed placeholder
+            // artist, so the second guest is honoured too and not ignored. A
+            // guest's excluded artists are already removed in `tastes`.
+            if !tastes.isEmpty {
+                let artist = tastes[index % tastes.count]
+                query = Query(text: artist, artist: artist, group: "guest-taste")
+            } else if slot == 0, index == 0, let taste = companyFavorites.first {
+                query = Query(text: taste, artist: taste, group: "guest-taste")
+            } else {
+                let artists = MusicRecommender.starterArtists
+                let artist = artists[(slot + rotation * 2) % artists.count]
+                query = Query(text: artist, artist: artist, group: "starter")
+            }
         case 2:
             let seeds = MusicRecommender.discoveryQueries
             query = Query(text: seeds[rotation % seeds.count], artist: nil, group: "discovery")
         default:
             var seen = Set<String>()
-            let artists = (favorites.sorted() + history + MusicRecommender.otherArtists).filter {
+            let artists = (companyFavorites + history + MusicRecommender.otherArtists).filter {
                 !$0.isEmpty && seen.insert(MusicRecommender.normalize($0)).inserted
             }
             let artist = artists[rotation % artists.count]
@@ -763,7 +796,7 @@ struct CatalogSearchReport {
     var text: String {
         let viewport = sample.map { "\($0.width) × \($0.height)" } ?? "—"
         return [
-            "+ONE v11.0 · поиск",
+            "+ONE v11.0.1 · поиск",
             "request=\(id?.uuidString ?? "—")",
             "stage=\(stage)",
             "origin=\(origin.rawValue)",
@@ -1395,8 +1428,17 @@ struct PlaybackClock {
             return nil
         }
 
+        // BUG-009: interpolate continuously from the last confirmed anchor
+        // instead of clamping the advance to 3 seconds. The old clamp made the
+        // clock stall whenever a snapshot read took longer than 3 s (a busy
+        // WebContent process, a slow poll) and then lurch forward when the next
+        // anchor arrived — the "hangs on a line then jumps" karaoke defect.
+        // Extrapolation stays correct because it only runs while the audio is
+        // confirmed playing; when the observation goes stale the player freezes
+        // the clock (see `refreshSnapshot`), so a stopped track never keeps an
+        // independent clock running.
         let delta = running
-            ? min(3, max(0, now - anchor)) * rate
+            ? max(0, now - anchor) * rate
             : 0
 
         return min(
@@ -4516,6 +4558,13 @@ enum LyricsAPI {
             let exact: LyricsRecord? = try await request("get", query: signature, transport: transport)
             if let exact, matches(exact, song: song, album: knownAlbum) {
                 if exact.hasLyricsPayload || exact.instrumental { return try resolved(exact) }
+                // BUG-010: the version-matching record exists but carries no
+                // text. When an album is known the search below stays inside that
+                // same album, so it cannot substitute another version. Without a
+                // known album a search is version-agnostic and could put a live/
+                // remix/compilation text under this track, so report honestly
+                // instead of guessing.
+                if knownAlbum == nil { return .unavailable }
             }
         }
 
@@ -5354,6 +5403,11 @@ struct ContentView: View, MusicCommandHandling {
     @State private var transportRevision = 0
     @Environment(\.scenePhase) private var scenePhase
     @State private var allowNetworkRecognition = UserDefaults.standard.bool(forKey: "plusone.voice.networkConsent")
+    /// BUG-003: while +ONE is the active foreground scene the screen must not
+    /// fall asleep in the middle of a song, quiz or karaoke round. The system
+    /// default is restored as soon as the scene leaves the foreground, and the
+    /// manual hardware lock button always still locks the screen.
+    @State private var idleTimerDisabled = false
 
     init() {
         #if DEBUG && targetEnvironment(simulator)
@@ -5397,6 +5451,12 @@ struct ContentView: View, MusicCommandHandling {
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
     @State private var showSearchPreview = false
+    /// UX-003: the debounce task behind search-as-you-type. It is replaced on
+    /// every keystroke, so only the last pause triggers a real search.
+    @State private var searchDebounce: Task<Void, Never>?
+    /// UX-003: the last query an automatic search already ran, so a repeat pause
+    /// over the same text does not re-issue the same navigation.
+    @State private var lastAutomaticSearch = ""
     @StateObject private var wakeWord: WakeWordDiagnosticStore
     @StateObject private var aiSettings = AISettings()
     @State private var aiKeyDraft = ""
@@ -5465,6 +5525,15 @@ struct ContentView: View, MusicCommandHandling {
     private var companyArtists: Set<String> {
         let liked = roster.guests.isEmpty || roster.guests.contains(where: \.memory) ? preferences.favoriteArtists : []
         return liked.union(roster.artists(\.artists)).subtracting(roster.artists(\.excluded))
+    }
+
+    /// BUG-005: a bounded, per-guest "name: tastes" line so the model and the
+    /// automatic flow both see every active guest's taste, not only the first.
+    private var guestTasteLines: [String] {
+        roster.guests.prefix(6).compactMap { guest in
+            let taste = guest.artists.trimmingCharacters(in: .whitespacesAndNewlines)
+            return taste.isEmpty ? nil : "\(guest.name): \(taste.prefix(120))"
+        }
     }
 
     private var currentSong: SongKey? {
@@ -5668,6 +5737,12 @@ struct ContentView: View, MusicCommandHandling {
         } else if stopReason == "pause" || stopReason == "stopped" {
             return
         }
+        // BUG-001: a natural end of a real track is a fresh, legitimate reason to
+        // try the catalog again, so an exhausted attempt budget is re-armed here
+        // instead of silently ending the wave. This cannot loop forever: a
+        // natural end only occurs after a song actually played, and each refill
+        // still carries the same bounded attempt limit.
+        if !explicit, !flow.canAttempt { flow.reopen() }
         if !explicit { armLaunchBudget(ProcessInfo.processInfo.systemUptime + 17) }
         flow.requestPlayback(intent, explicit: explicit)
         finishFlowIfReady()
@@ -5690,7 +5765,7 @@ struct ContentView: View, MusicCommandHandling {
         }
         let owner = UUID()
         themeOwner = owner
-        let query = flow.nextQuery(favorites: companyArtists, history: playbackLog.recentArtists)
+        let query = flow.nextQuery(favorites: companyArtists, history: playbackLog.recentArtists, tastes: roster.tasteOrder())
         flow.beginAttempt()
         flowReason = flow.intent?.rawValue ?? "refill"
         search.run(query, origin: .automatic, onResults: { items in
@@ -5755,8 +5830,13 @@ struct ContentView: View, MusicCommandHandling {
 
     private func refillIfNeeded() {
         pruneExcludedReserve()
-        guard stopReason != "pause", stopReason != "stopped",
-              flow.canAttempt, SmartFlow.needsRefill(reserveCount: autoReserve.count) else { return }
+        guard stopReason != "pause", stopReason != "stopped" else { return }
+        // BUG-002: an explicitly chosen track must always start a wave, even when
+        // the previous flow had exhausted its attempt budget. A theme/seed is
+        // active in that case, so the budget is re-armed for it; a plain idle
+        // flow with no seed stays exhausted and silent.
+        if !flow.canAttempt, trackSeed != nil || activeMusicTheme != nil { flow.reopen() }
+        guard flow.canAttempt, SmartFlow.needsRefill(reserveCount: autoReserve.count) else { return }
         discoverReserve()
     }
 
@@ -6032,6 +6112,18 @@ struct ContentView: View, MusicCommandHandling {
         voice.isGameActive = { [self] in
             screen == .karaoke || entertainment.phase == .playing || (screen == .entertainment && entertainment.phase == .finished)
         }
+        // AI-001: the compact, display-only evening state the model reads before a
+        // turn. Names, artist labels and two booleans only — no ids or notes.
+        voice.companyContext = { [self] in
+            VoiceCompanyContext(
+                names: roster.guests.map(\.name),
+                guestDetails: guestTasteLines,
+                queuedArtists: Array(musicQueue.tracks.prefix(6).map { preferences.artist(for: $0) }.filter { !$0.isEmpty }),
+                likedArtists: Array(preferences.favoriteArtists).sorted(),
+                dislikedArtists: Array(roster.artists(\.excluded)).sorted(),
+                gameActive: screen == .entertainment && entertainment.phase == .playing
+            )
+        }
         voice.hostOpenGame = { [self] in
             screen = .entertainment
             return entertainment.openQuizSetup()
@@ -6118,6 +6210,17 @@ struct ContentView: View, MusicCommandHandling {
     private func toggleVoice() {
         guard !voiceRecovering else { return }
         voice.toggle()
+    }
+
+    /// BUG-003: keep the display awake for as long as +ONE is the active
+    /// foreground scene — a party is an ambient experience and the screen must
+    /// not sleep between songs, quiz questions or drags. Interacting with the
+    /// hardware lock button still locks the screen on purpose, and backgrounding
+    /// the app restores the system default immediately.
+    private func applyIdleTimerPolicy(active: Bool) {
+        if idleTimerDisabled == active { return }
+        idleTimerDisabled = active
+        UIApplication.shared.isIdleTimerDisabled = active
     }
 
     private var confirmedStatusSong: SongKey? {
@@ -6703,11 +6806,38 @@ struct ContentView: View, MusicCommandHandling {
 
         let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         searchFocused = false
+        // A manual submit wins over any pending automatic search.
+        searchDebounce?.cancel()
+        searchDebounce = nil
 
         guard !text.isEmpty else { return }
 
         showSearchPreview = false
         perform(.search(text))
+    }
+
+    /// UX-003: search as the person types. From two characters on, a short pause
+    /// starts the existing catalog search automatically. The debounce task is
+    /// replaced on every keystroke, so only the last pause runs; a shorter or
+    /// unchanged query is ignored, so stale answers never overwrite a newer one.
+    /// Music playback is untouched — the search runs in its own WebView.
+    private func scheduleAutomaticSearch() {
+        searchDebounce?.cancel()
+        let raw = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.count >= 2 else { return }
+        searchDebounce = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.count >= 2 else { return }
+            // Only the latest stable query is searched: an automatic search that
+            // was already superseded by more typing must not run.
+            guard text == raw else { return }
+            guard lastAutomaticSearch != text else { return }
+            lastAutomaticSearch = text
+            showSearchPreview = false
+            perform(.search(text))
+        }
     }
 
     private func playCatalogTrack(_ item: CatalogTrack) {
@@ -6722,6 +6852,9 @@ struct ContentView: View, MusicCommandHandling {
 
     private func clearSearchField() {
         searchFocused = false
+        searchDebounce?.cancel()
+        searchDebounce = nil
+        lastAutomaticSearch = ""
         searchText = ""
         search.reset()
         showSearchPreview = false
@@ -7220,28 +7353,28 @@ struct ContentView: View, MusicCommandHandling {
                     test.snapshot?.track ??
                     (
                         test.ready
-                            ? (test.isTrackWidget ? "Трек Яндекс Музыки" : "Origins")
+                            ? (test.isTrackWidget ? "Трек Яндекс Музыки" : "")
                             : "Загрузка…"
                     )
                 )
                 .oneType(.trackTitle).minimumScaleFactor(0.55)
                 .lineLimit(2)
+                .accessibilityIdentifier("player.title")
                 likeButton
                 dislikeButton
             }
-            Text(
-                test.snapshot?.artist ??
-                (test.isTrackWidget ? "" : "Imagine Dragons")
-            )
-            .font(.title3)
-            .foregroundStyle(.secondary)
-            Text(
-                test.isPlaying
-                    ? "Сейчас играет"
-                    : "Музыкальный плеер"
-            )
-            .font(.caption)
-            .foregroundStyle(amber)
+            // UX-001/002: the player shows only the real title, artist and
+            // controls. The fabricated "Origins"/"Imagine Dragons" placeholder
+            // and the always-on descriptive status line ("Музыкальный плеер")
+            // were removed as visual noise. A single honest cue remains for the
+            // truly empty state, and a widget track whose metadata is not parsed
+            // stays label-less.
+            if let artist = test.snapshot?.artist, !artist.isEmpty {
+                Text(artist)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("player.artist")
+            }
             if currentSong == nil && test.ready {
                 Text("Найди песню выше или нажми Play.")
                     .font(.caption)
@@ -7273,15 +7406,11 @@ struct ContentView: View, MusicCommandHandling {
                     }
                 } else {
                     HStack(spacing: 0) {
-                        if wide && proxy.size.height >= 400 {
-                            SceneArt(name: cover).clipShape(RoundedRectangle(cornerRadius: 22))
-                                .frame(width: proxy.size.width * 0.25)
-                                .padding(.leading, 16)
-                        }
+                        // UX-001/002: no track cover and no fallback artwork in
+                        // the main player. The title, artist, progress, time and
+                        // controls carry the state; the layout no longer reserves
+                        // an empty square container for a removed image.
                         VStack(spacing: 8) {
-                            if !wide || proxy.size.height < 400 {
-                                SceneArt(name: cover).frame(maxHeight: proxy.size.height * 0.32).layoutPriority(-1)
-                            }
                             musicPlayerContent
                             playerControls.fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                             compactVolume.layoutPriority(1)
@@ -7635,6 +7764,25 @@ struct ContentView: View, MusicCommandHandling {
                     .foregroundStyle(amber)
             }
 
+            // BUG-012: the transport button reflects the real, confirmed state.
+            // A pause glyph appears only after WebKit confirms a playing track.
+            // While a start is merely pending (requested but not yet confirmed)
+            // the control honestly offers to cancel/repeat instead of pretending
+            // there is something to pause.
+            let confirmedPlaying = test.isPlaying
+            let pendingStart = queueNavigation.pending != nil || flow.intent != nil
+            let transportIcon = confirmedPlaying ? "pause.fill" : (pendingStart ? "stop.fill" : "play.fill")
+            let transportLabel: String
+            if confirmedPlaying {
+                transportLabel = "Пауза"
+            } else if pendingStart {
+                transportLabel = "Запуск не подтверждён. Отменить"
+            } else if test.failedWidgetStart != nil {
+                transportLabel = "Повторить запуск"
+            } else {
+                transportLabel = "Воспроизвести"
+            }
+
             HStack(spacing: 26) {
 
                 controlButton(
@@ -7646,12 +7794,8 @@ struct ContentView: View, MusicCommandHandling {
                 }
 
                 controlButton(
-                    (test.isPlaying || flow.intent != nil || queueNavigation.pending != nil)
-                        ? "pause.fill"
-                        : "play.fill",
-                    (test.isPlaying || flow.intent != nil || queueNavigation.pending != nil)
-                        ? "Пауза"
-                        : "Воспроизвести",
+                    transportIcon,
+                    transportLabel,
                     primary: true
                 ) {
 
@@ -7754,7 +7898,7 @@ struct ContentView: View, MusicCommandHandling {
 
             Image("BrandLogo").resizable().scaledToFit().frame(maxWidth: 122, maxHeight: 48)
                 .shadow(color: amber.opacity(0.25), radius: 8)
-                .accessibilityLabel("+ONE 11.0")
+                .accessibilityLabel("+ONE 11.0.1")
             Button { guestsOpen = true } label: {
                 HStack(spacing: -9) {
                     ForEach(roster.guests.prefix(3)) { guest in
@@ -8144,7 +8288,7 @@ struct ContentView: View, MusicCommandHandling {
         let played = test.playedSong
         let flow = flowStatusSnapshot()
         return [
-            "+ONE v11.0 · воспроизведение",
+            "+ONE v11.0.1 · воспроизведение",
             "requested=\(id(test.requestedTrack)) webkit=\(String(describing: test.webState)) webkitCode=\(test.webState.rawValue)",
             "mediaSession=\(sample?.state ?? "—") handlers=\(sample?.actions.joined(separator: ",") ?? "—")",
             "playback=\(test.playbackObservation.rawValue) source=\(sample?.mediaIdentity == nil ? "session+webkit" : "current-element") media=\(sample?.mediaSeconds ?? -1) clock=\(test.clock.current() ?? -1) paused=\(sample?.mediaPaused.map { String($0) } ?? "unknown") ready=\(sample?.mediaReadyState ?? -1) snapshot=\(test.snapshotSequence) error=\(test.snapshotReadError)",
@@ -8222,8 +8366,8 @@ struct ContentView: View, MusicCommandHandling {
         let speech = voice.diagnostics
         let timeline = voice.diagnosticTimeline
         return DiagnosticReport(
-            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "11.0",
-            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "26",
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "11.0.1",
+            build: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "28",
             system: UIDevice.current.systemVersion,
             deviceFamily: UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "other",
             capture: .init(microphoneAvailable: AVAudioApplication.shared.recordPermission == .granted,
@@ -8708,6 +8852,11 @@ struct ContentView: View, MusicCommandHandling {
             if flow.intent != nil { discoverReserve() }
             else if test.isPlaying { refillIfNeeded() }
         }
+        .onChange(of: searchText) { _, _ in
+            // UX-003: typing schedules a debounced automatic catalog search. It
+            // never interrupts the music and never runs before two characters.
+            scheduleAutomaticSearch()
+        }
         .onChange(of: test.completedSongs) { _, _ in
             guard stopReason != "pause", stopReason != "stopped",
                   test.attempt?.completed != false, queueNavigation.pending == nil else {
@@ -8729,6 +8878,7 @@ struct ContentView: View, MusicCommandHandling {
             voice.loadDiagnostics(from: .standard)
             LegacyMusicGain.remove(from: .standard)
             voice.setParty(enabled: wakeWord.enabled, foreground: scenePhase == .active, module: wakeWord.diagnostics.primary.module)
+            applyIdleTimerPolicy(active: scenePhase == .active)
             test.startOnce()
         }
 
@@ -8765,6 +8915,7 @@ struct ContentView: View, MusicCommandHandling {
         }
         .onChange(of: scenePhase) { _, phase in
             voice.setParty(enabled: wakeWord.enabled, foreground: phase == .active, module: wakeWord.diagnostics.primary.module)
+            applyIdleTimerPolicy(active: phase == .active)
             if phase == .background {
                 voice.saveDiagnostics()
                 aiSettings.cancelCheck()

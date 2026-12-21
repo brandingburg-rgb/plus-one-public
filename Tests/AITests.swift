@@ -90,6 +90,42 @@ final class LiveProviderTests: XCTestCase {
         XCTAssertEqual(reply.usage, .zero)
     }
 
+    func testRouterAISendsTheCompactCompanyStateWhenKnown() async throws {
+        // AI-001: the model receives the bounded evening state (names, queue,
+        // tastes, game) instead of guessing it from a phrase list.
+        var context = ConversationContext()
+        context.companyNames = ["Гость", "Аня"]
+        context.guestDetails = ["Гость: Баста", "Аня: Кино"]
+        context.queuedArtists = ["Баста"]
+        context.likedArtists = ["Кино"]
+        context.dislikedArtists = ["Imagine Dragons"]
+        context.gameActive = true
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { request in
+            let body = try XCTUnwrap(request.httpBody)
+            let text = String(decoding: body, as: UTF8.self)
+            XCTAssertTrue(text.contains("в компании: Гость, Аня"), text)
+            XCTAssertTrue(text.contains("вкусы Гость: Баста"), text)
+            XCTAssertTrue(text.contains("вкусы Аня: Кино"), text)
+            XCTAssertTrue(text.contains("дальше в очереди: Баста"), text)
+            XCTAssertTrue(text.contains("нравится: Кино"), text)
+            XCTAssertTrue(text.contains("не нравится: Imagine Dragons"), text)
+            XCTAssertTrue(text.contains("сейчас идёт игра"), text)
+            return try self.answer(#"{"kind":"answer","text":"Ок"}"#, at: XCTUnwrap(request.url))
+        })
+        _ = try await provider.respond(to: .host("что поставить", context: context, allowedActions: [.answer]))
+    }
+
+    func testRouterAIOmitsTheCompanyLineWhenNothingIsKnown() async throws {
+        // An empty company adds no misleading context line at all.
+        let provider = RouterAIProvider(credentials: { ("fixture-only", "vendor/test") }, transport: { request in
+            let body = try XCTUnwrap(request.httpBody)
+            let text = String(decoding: body, as: UTF8.self)
+            XCTAssertFalse(text.contains("Состояние вечера"), text)
+            return try self.answer(#"{"kind":"answer","text":"Ок"}"#, at: XCTUnwrap(request.url))
+        })
+        _ = try await provider.respond(to: .host("что поставить", context: ConversationContext(), allowedActions: [.answer]))
+    }
+
     func testRouterAIUnwrapsOneFenceAndRejectsExtraActionFields() async throws {
         let answer = #"{"kind":"answer","text":"Обычный ответ"}"#
         XCTAssertEqual(RouterAIProvider.planJSON("```json\n" + answer + "\n```"), answer)

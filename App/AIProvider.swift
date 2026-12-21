@@ -471,6 +471,11 @@ final class RouterAIProvider: AIProvider {
         if let current = request.context.currentTrack {
             messages.append(["role": "user", "content": "Текущая композиция: " + String(current.prefix(180))])
         }
+        // AI-001: a compact, bounded company state so the model reasons about the
+        // real evening (who is here, what is queued, tastes) instead of guessing.
+        if let state = request.context.stateText {
+            messages.append(["role": "user", "content": String(state.prefix(600))])
+        }
         for turn in request.context.turns.suffix(6) {
             messages.append(["role": turn.role == .person ? "user" : "assistant", "content": String(turn.text.prefix(400))])
         }

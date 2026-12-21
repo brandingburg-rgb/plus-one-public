@@ -605,12 +605,19 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertEqual(system.router.duckEnds, [true])
     }
 
-    func testEndpointHasAbsoluteAndNoSpeechDeadlines() {
+    func testEndpointKeepsTheTurnOpenWhileTextIsGrowing() {
         var endpoint = VoiceEndpoint()
         XCTAssertEqual(endpoint.reason(now: 5, since: 0, hasText: false), "no-speech")
-        endpoint.lastSound = 13.9
-        XCTAssertEqual(endpoint.reason(now: 14, since: 0, hasText: true), "absolute-limit")
-        XCTAssertNil(endpoint.reason(now: 13.95, since: 0, hasText: true))
+        // BUG-006: a pause longer than the raw-energy window does not close the
+        // turn while recognized text is still fresh.
+        endpoint.lastSound = 1.0
+        endpoint.lastText = 4.0
+        XCTAssertNil(endpoint.reason(now: 5, since: 0, hasText: true))
+        // Once neither audio nor text moves for the whole window, it closes.
+        XCTAssertEqual(endpoint.reason(now: 7.0, since: 0, hasText: true), "silence")
+        // The absolute ceiling still bounds the turn regardless of activity.
+        endpoint.lastText = 7.4
+        XCTAssertEqual(endpoint.reason(now: 21, since: 0, hasText: true), "absolute-limit")
     }
 
     func testOldAndDuplicateFinalCannotExecuteAfterReopening() async throws {

@@ -150,7 +150,9 @@ final class AIHost {
             generation &+= 1
             let token = generation
             var request = AIRequest.host(phrase, context: context, allowedActions: allowed)
-            if allowed.contains(.musicSelection) && !allowed.contains(.playQuery) {
+            if allowed.contains(.musicSelection) {
+                // A selection carries 8–12 concrete candidates, so it needs the
+                // larger budget regardless of which other kinds are allowed.
                 request.maxCompletionTokens = 768
             } else if reason == .conversation || reason == .contextual {
                 request.maxCompletionTokens = 384

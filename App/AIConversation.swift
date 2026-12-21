@@ -71,12 +71,38 @@ struct ConversationTurn: Equatable {
     var text: String
 }
 
+/// AI-001: a compact, display-only snapshot of the evening that the voice layer
+/// reads fresh before each model turn. It carries no ids, no transcript and no
+/// private notes — only names, artist labels and a couple of booleans.
+struct VoiceCompanyContext: Equatable {
+    var names: [String] = []
+    /// BUG-005: a compact name→tastes line per active guest, so the model knows
+    /// the second guest's taste too and does not treat the company as one voice.
+    var guestDetails: [String] = []
+    var queuedArtists: [String] = []
+    var likedArtists: [String] = []
+    var dislikedArtists: [String] = []
+    var gameActive = false
+    var overrideTrack: String? = nil
+}
+
 struct ConversationContext: Equatable {
     /// Oldest first; capped at `limit`.
     var turns: [ConversationTurn] = []
     /// A human-readable "artist, title" label for the current track, if any.
     /// It is display context only and never an id.
     var currentTrack: String? = nil
+    /// AI-001: the live, compact company state the model needs to reason about a
+    /// request instead of guessing. Every field is display-only, bounded and
+    /// carries no id, no transcript and no private data.
+    var companyNames: [String] = []
+    /// BUG-005: a compact name→tastes line per active guest, so the model can
+    /// weigh each guest's taste rather than only the first one.
+    var guestDetails: [String] = []
+    var queuedArtists: [String] = []
+    var likedArtists: [String] = []
+    var dislikedArtists: [String] = []
+    var gameActive: Bool = false
     var limit = 6
 
     mutating func record(_ role: ConversationRole, _ text: String) {
@@ -94,6 +120,22 @@ struct ConversationContext: Equatable {
     /// and no full lyrics.
     var summaryText: String {
         turns.map { "\($0.role.rawValue): \($0.text)" }.joined(separator: "\n")
+    }
+
+    /// AI-001: one bounded "состояние компании" line for the model. Returns nil
+    /// when nothing is known, so an empty company adds no misleading context.
+    /// The current track is not repeated here — the provider already sends it.
+    var stateText: String? {
+        var parts: [String] = []
+        if !companyNames.isEmpty { parts.append("в компании: " + companyNames.joined(separator: ", ")) }
+        // BUG-005: per-guest tastes, so the second guest is not ignored.
+        parts.append(contentsOf: guestDetails.prefix(4).map { "вкусы \($0)" })
+        if !queuedArtists.isEmpty { parts.append("дальше в очереди: " + queuedArtists.prefix(6).joined(separator: ", ")) }
+        if !likedArtists.isEmpty { parts.append("нравится: " + likedArtists.prefix(8).joined(separator: ", ")) }
+        if !dislikedArtists.isEmpty { parts.append("не нравится: " + dislikedArtists.prefix(8).joined(separator: ", ")) }
+        if gameActive { parts.append("сейчас идёт игра") }
+        guard !parts.isEmpty else { return nil }
+        return "Состояние вечера: " + parts.joined(separator: "; ") + "."
     }
 }
 

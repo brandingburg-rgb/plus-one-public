@@ -81,6 +81,26 @@ struct EveningRoster: Equatable {
     func artists(_ key: KeyPath<EveningGuest, String>) -> Set<String> {
         Set(guests.flatMap { $0[keyPath: key].split(separator: ",").map { MusicRecommender.normalize(String($0)) } }.filter { !$0.isEmpty })
     }
+
+    /// BUG-005: the ordered per-guest tastes of the active company, first guest
+    /// first, with each guest's own exclusions removed and labels original.
+    /// The first element is the first active guest's first taste, so a new
+    /// evening can start from that real choice instead of a fixed artist — the
+    /// second guest is still represented because every guest contributes.
+    func tasteOrder() -> [String] {
+        let excluded = artists(\.excluded)
+        var seen = Set<String>()
+        var order: [String] = []
+        for guest in guests {
+            for part in guest.artists.split(separator: ",") {
+                let label = String(part).trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = MusicRecommender.normalize(label)
+                guard !key.isEmpty, !excluded.contains(key), seen.insert(key).inserted else { continue }
+                order.append(label)
+            }
+        }
+        return order
+    }
     var recollection: String {
         guard let guest = current else { return "Выбери гостя в верхней панели." }
         let details = [guest.era, guest.artists, guest.note].filter { !$0.isEmpty }.joined(separator: ", ")

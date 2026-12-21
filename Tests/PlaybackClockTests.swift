@@ -73,6 +73,30 @@ final class PlaybackClockTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(clock.current(at: 51)), 13, accuracy: 0.001)
     }
 
+    func testBUG009ClockInterpolatesContinuouslyPastThreeSeconds() throws {
+        // BUG-009: a slow snapshot read must not stall the karaoke clock. A
+        // confirmed anchor plus a later read more than three seconds apart used
+        // to be clamped to 3 s, so the lyrics froze and then jumped. The clock
+        // now advances smoothly across the whole gap while the audio is playing.
+        var clock = PlaybackClock()
+        clock.update(sample("A", position: 10, stamp: 1000), playing: true, at: 10, wallMS: 1000)
+        XCTAssertEqual(try XCTUnwrap(clock.current(at: 10.5)), 10.5, accuracy: 0.001)
+        // A gap of five seconds between confirmed reads advances five seconds,
+        // not three; nothing is frozen and nothing jumps.
+        XCTAssertEqual(try XCTUnwrap(clock.current(at: 15)), 15, accuracy: 0.001)
+        clock.update(sample("A", position: 15, stamp: 2000), playing: true, at: 15, wallMS: 2000)
+        XCTAssertEqual(try XCTUnwrap(clock.current(at: 15.2)), 15.2, accuracy: 0.001)
+        // A stopped observation must not keep the independent clock running.
+        clock.freeze(at: 16)
+        XCTAssertEqual(try XCTUnwrap(clock.current(at: 40)), 16, accuracy: 0.001)
+    }
+
+    func testBUG009InterpolationNeverPassesTheTrackDuration() throws {
+        var clock = PlaybackClock()
+        clock.update(sample("A", position: 118), playing: true, at: 1, wallMS: 1000)
+        XCTAssertEqual(try XCTUnwrap(clock.current(at: 100)), 120, accuracy: 0.001)
+    }
+
     func testTrackChangeAndConfirmedSeekForwardAndBack() throws {
         var clock = PlaybackClock()
         clock.update(sample("A", position: 80), playing: true, at: 1, wallMS: 1000)
@@ -619,9 +643,9 @@ final class SmartMusicFlowTests: XCTestCase {
     func testFlowUsesDifferentQueryTypesAndRotatesAfterExhaustion() {
         var flow = SmartFlow()
         _ = flow.nextQuery()
-        XCTAssertEqual(flow.queryDetail?.artist, "Imagine Dragons")
-        _ = flow.nextQuery()
         XCTAssertEqual(flow.queryDetail?.artist, "Баста")
+        _ = flow.nextQuery()
+        XCTAssertEqual(flow.queryDetail?.artist, "Miyagi")
         _ = flow.nextQuery()
         XCTAssertEqual(flow.queryDetail?.group, "discovery")
         XCTAssertNil(flow.queryDetail?.artist)
@@ -630,11 +654,11 @@ final class SmartMusicFlowTests: XCTestCase {
         flow.exhaust()
         flow.requestPlayback(.advance, explicit: true)
         XCTAssertTrue(flow.canAttempt)
-        XCTAssertEqual(flow.nextQuery(), "Miyagi")
+        XCTAssertEqual(flow.nextQuery(), "Eminem")
         flow.exhaust()
         flow.reopen()
         XCTAssertTrue(flow.canAttempt)
-        XCTAssertEqual(flow.nextQuery(), "Eminem")
+        XCTAssertEqual(flow.nextQuery(), "Кино")
     }
 
     func testRecommenderExcludesCurrentQueueAndRepeats() {
@@ -658,6 +682,46 @@ final class SmartMusicFlowTests: XCTestCase {
         let picks = MusicRecommender.recommend(from: [unknown, book, music], excluding: [], recentArtists: [],
                                                favoriteArtists: ["band"], limit: 4)
         XCTAssertEqual(picks.map(\.trackID), [22, 11])
+    }
+
+    func testRecommenderBlocksTheOwnersDislikedArtistAutomaticallyButAllowsAManualRequest() {
+        let seeds = [
+            track(9, 1, "Whatever It Takes", "Imagine Dragons"),
+            track(9, 2, "Thunder", "Imagine Dragons"),
+            track(9, 3, "Синтетическая песня", "Другой исполнитель"),
+        ]
+        // BUG-011: the owner's own block-list keeps the disliked band out of
+        // automatic recommendations entirely.
+        let auto = MusicRecommender.recommend(from: seeds, excluding: [], recentArtists: [],
+                                              favoriteArtists: [], limit: 5)
+        XCTAssertEqual(auto.map(\.id), ["9:3"])
+        // An explicit artist request is a manual choice and still finds it.
+        let manual = MusicRecommender.recommend(from: seeds, excluding: [], recentArtists: [],
+                                                favoriteArtists: [], limit: 5,
+                                                queryArtist: "Imagine Dragons")
+        XCTAssertEqual(manual.map(\.id), ["9:1", "9:2"])
+    }
+
+    func testNewPartyStartsFromTheFirstKnownGuestTaste() {
+        var flow = SmartFlow()
+        XCTAssertEqual(flow.nextQuery(favorites: ["Мираж"]), "Мираж")
+        XCTAssertEqual(flow.queryDetail?.group, "guest-taste")
+        // Without any known taste the party falls back to the neutral starter
+        // rotation instead of a fixed placeholder artist.
+        var fresh = SmartFlow()
+        XCTAssertEqual(fresh.nextQuery(), "Баста")
+        XCTAssertEqual(fresh.queryDetail?.group, "starter")
+    }
+
+    func testEveryActiveGuestTasteIsUsedNotOnlyTheFirst() {
+        // BUG-005: the second guest's taste must not be ignored. The ordered
+        // taste list rotates through each guest's own choice.
+        var flow = SmartFlow()
+        let tastes = ["Мираж", "Гражданская Оборона"]
+        XCTAssertEqual(flow.nextQuery(tastes: tastes), "Мираж")
+        XCTAssertEqual(flow.queryDetail?.group, "guest-taste")
+        XCTAssertEqual(flow.nextQuery(tastes: tastes), "Гражданская Оборона")
+        XCTAssertEqual(flow.queryDetail?.group, "guest-taste")
     }
 
     func testRecommenderDropsInstrumentalsAndCovers() {

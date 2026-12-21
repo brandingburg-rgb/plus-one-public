@@ -252,6 +252,7 @@ enum PlusikVoice {
         Верни только JSON с одним действием из списка: \(allowedKinds).
         Для playQuery и queueQuery используй поле query с конкретными исполнителем и названием. Для answer и clarify используй text.
         Не подтверждай, что музыка уже включена. При неоднозначности выбери clarify.
+        Транспортные действия (startMusic, pause, resume, next, previous, like, dislike) выбирай только когда фраза явно просит именно это; в остальных случаях отвечай или уточняй.
         \(guardLine())
         """
     }

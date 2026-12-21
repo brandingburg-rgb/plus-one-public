@@ -108,6 +108,43 @@ final class LyricsTests: XCTestCase {
         XCTAssertEqual(document.mode, .lines)
     }
 
+    func testBUG010NoAccessibleTextWhenTheExactVersionHasNoneAndNoAlbumIsKnown() async throws {
+        // The version-matching record (exact title/artist/duration) carries no
+        // text. Without a known album a broad search must not put another
+        // version's text (here a longer, different album release) under this
+        // track: the app reports honestly that the text is unavailable.
+        let document = try await LyricsAPI.fetch(song: song) { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path == "/api/get" { return try self.reply(request, 200, self.record(1, lrc: nil)) }
+            if url.path == "/api/search" {
+                return try self.reply(request, 200, [
+                    self.record(1, lrc: nil),
+                    self.record(2, album: "Origins Deluxe", lrc: "[00:03.00] Deluxe line"),
+                ])
+            }
+            XCTFail("No other endpoint is expected"); throw URLError(.badURL)
+        }
+        XCTAssertEqual(document.mode, .unavailable)
+        XCTAssertNil(document.recordID)
+    }
+
+    func testBUG010WithAKnownAlbumAnAlbumSearchIsStillAllowed() async throws {
+        // When the album is known the search is scoped to that album, so an
+        // album release whose exact-duration record lacked text can still be
+        // resolved from the same album's listing.
+        let document = try await LyricsAPI.fetch(song: song, album: "Origins") { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path == "/api/get" { return try self.reply(request, 200, self.record(1, lrc: nil)) }
+            if url.path == "/api/search" {
+                let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+                XCTAssertEqual(query.first { $0.name == "album_name" }?.value, "Origins")
+                return try self.reply(request, 200, [self.record(1, album: "Origins", lrc: "[00:03.00] Test line")])
+            }
+            XCTFail("No other endpoint is expected"); throw URLError(.badURL)
+        }
+        XCTAssertEqual(document.mode, .lines)
+    }
+
     func testLRCOffsetUnicodeRepeatedTimestampsAndPause() {
         let lines = LyricsParser.parseLRC("[00:04][00:01.50]  Слово 🎵\n[00:03]\n[offset:250]\n[00:60] invalid")
         XCTAssertEqual(lines.map(\.start), [1.75, 3.25, 4.25])

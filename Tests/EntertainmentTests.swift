@@ -335,6 +335,31 @@ final class EntertainmentTests: XCTestCase {
         XCTAssertEqual(ProactiveHost.offer(for: evening, alreadyOffered: false, declined: false)?.kind, .toast)
     }
 
+    func testHostToastReserveIsVariedAndNeverRepeatsBackToBack() {
+        // AI-003: the accepted-offer line must not be one fixed sentence. The
+        // reserve rotates so two consecutive offers never say the same thing,
+        // and a direct toast/joke request is recognised.
+        var evening = EveningContext()
+        evening.record(person: "спасибо")
+        evening.musicPlaying = true
+        var seen: [String] = []
+        for index in 0..<HostMaterial.toasts.count {
+            let offer = ProactiveHost.offer(for: evening, alreadyOffered: false,
+                                            declined: false, index: index)
+            XCTAssertEqual(offer?.kind, .toast)
+            seen.append(offer?.onAccept ?? "")
+        }
+        XCTAssertEqual(Set(seen).count, seen.count, "toasts must rotate, not repeat")
+        XCTAssertGreaterThanOrEqual(HostMaterial.toasts.count, 4)
+        XCTAssertGreaterThanOrEqual(HostMaterial.jokes.count, 4)
+        XCTAssertTrue(HostMaterial.toasts.allSatisfy { !$0.isEmpty && $0.count <= 120 })
+        XCTAssertEqual(HostMaterial.directRequest("предложи тост"), .toast)
+        XCTAssertEqual(HostMaterial.directRequest("давай тост"), .toast)
+        XCTAssertEqual(HostMaterial.directRequest("расскажи шутку"), .joke)
+        XCTAssertEqual(HostMaterial.directRequest("давай анекдот"), .joke)
+        XCTAssertNil(HostMaterial.directRequest("включи музыку"))
+    }
+
     func testHostEveningContextStaysBoundedAndClassifiesReplies() {
         var evening = EveningContext()
         for index in 0..<20 { evening.record(person: "фраза \(index)") }
@@ -409,6 +434,18 @@ final class EntertainmentTests: XCTestCase {
     }
 
     // MARK: - Long-term memory view, edit and delete
+
+    func testGuestTasteOrderKeepsEachGuestAndDropsExcludedArtists() {
+        // BUG-005: the taste order reflects the real company — first guest
+        // first, both guests represented, each guest's exclusions removed.
+        var roster = EveningRoster()
+        roster.join(EveningGuest(name: "Аня", artists: "Мираж, Кино", excluded: "Кино"))
+        roster.join(EveningGuest(name: "Пётр", artists: "Сплин"))
+        XCTAssertEqual(roster.tasteOrder(), ["Мираж", "Сплин"])
+        // With no known tastes the order stays empty so the flow falls back to
+        // the neutral starter rotation rather than a fixed artist.
+        XCTAssertTrue(EveningRoster().tasteOrder().isEmpty)
+    }
 
     func testMemoryProfileCanBeEditedDeletedAndPersisted() throws {
         let suite = UUID().uuidString

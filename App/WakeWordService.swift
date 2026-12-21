@@ -138,7 +138,12 @@ struct WakeWordGate {
     }
 
     static func addressedCommand(_ phrase: String) -> String? {
-        let pattern = #"(?i)^\s*(?:эй[\s,!]+)?плюсик(?![\p{L}\p{N}_-])[\s,:.!?—–]*"#
+        // BUG-007: a person often begins with a filler before the name ("ну
+        // Плюсик…", "слушай Плюсик…"). Exactly one word from a small, fixed
+        // whitelist is tolerated before the name; any other leading word (a
+        // mid-sentence mention like "Это Плюсик…") still fails, so the gate is
+        // relaxed only for genuine addresses, never turned into "any mention".
+        let pattern = #"(?i)^\s*(?:(?:эй|ну|слушай|а|так|давай)[\s,!]+)?плюсик(?![\p{L}\p{N}_-])[\s,:.!?—–]*"#
         guard let prefix = phrase.range(of: pattern, options: .regularExpression) else { return nil }
         return String(phrase[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -208,14 +213,17 @@ struct WakeWordGate {
 /// command it just handled. It is a pure value type with an injected clock.
 struct WakeWordEchoGuard {
     /// Silence kept after +ONE stops speaking before the name may be detected.
-    var tailSeconds: Double = 2
+    /// BUG-007: lowered from 2 s so a person speaking soon after the assistant
+    /// is not ignored, while still covering the speaker's physical tail.
+    var tailSeconds: Double = 1.0
     /// Re-activation grace after a command was handled.
-    var activationGrace: Double = 1.5
+    /// BUG-007: lowered from 1.5 s for the same reason.
+    var activationGrace: Double = 0.9
     /// The last line +ONE spoke, still relevant while the window is open.
     private(set) var ownSpeech: String? = nil
     private(set) var suppressedUntil: Double = 0
 
-    init(tailSeconds: Double = 2, activationGrace: Double = 1.5) {
+    init(tailSeconds: Double = 1.0, activationGrace: Double = 0.9) {
         self.tailSeconds = tailSeconds
         self.activationGrace = activationGrace
     }

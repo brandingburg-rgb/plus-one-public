@@ -188,4 +188,17 @@ final class WakeAddressHintTests: XCTestCase {
         XCTAssertFalse(WakeWordGate.probableName("плюс один"))
         XCTAssertFalse(WakeWordGate.probableName("это плюс ик"))
     }
+
+    func testOneLeadingFillerIsToleratedButAMidSentenceMentionIsNot() {
+        // BUG-007: a common filler before the name still counts as an address.
+        XCTAssertEqual(WakeWordGate.addressedCommand("Ну Плюсик, следующий трек"), "следующий трек")
+        XCTAssertEqual(WakeWordGate.addressedCommand("Слушай, Плюсик, пауза"), "пауза")
+        XCTAssertEqual(WakeWordGate.addressedCommand("Так, Плюсик включи музыку"), "включи музыку")
+        // Only a whitelisted flag word is allowed; any other leading word stays
+        // a mid-sentence mention and must not authorize an action.
+        XCTAssertNil(WakeWordGate.addressedCommand("Это Плюсик, следующая песня"))
+        XCTAssertNil(WakeWordGate.addressedCommand("Скажи Плюсик пауза"))
+        // Two fillers in a row are also refused: the gate stays bounded.
+        XCTAssertNil(WakeWordGate.addressedCommand("Ну слушай Плюсик пауза"))
+    }
 }
