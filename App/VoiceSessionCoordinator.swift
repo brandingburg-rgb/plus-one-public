@@ -1668,20 +1668,25 @@ final class VoiceSessionCoordinator: ObservableObject {
         aiHost.allowsModel = true
         diagnostics.intelligence = "character=\(settings.personality.character.rawValue) profanity=\(settings.personality.profanity.rawValue) initiative=\(settings.personality.initiative) primary=\(PlusikModelCatalog.title(settings.model)) reserve=\(settings.fallbackModel.isEmpty ? "—" : PlusikModelCatalog.title(settings.fallbackModel))"
         conversation.currentTrack = router?.observePlayback().flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
-        // AI-001: widen the model's menu from a fixed phrase gate to the full
-        // validated action set, so a free or compound phrase is understood and
-        // the model chooses among real actions instead of following a phrase
-        // list. Safe read-only actions (answer/clarify/noAction) are always
-        // allowed; the transport/selection kinds are allowed for every model
-        // turn so a wish, an unclear request and a hard search can all be acted
-        // on meaningfully. Every returned step still crosses `ActionValidator`
+        // AI-001: the model may act, not only answer, but the menu still follows
+        // the route. A pure conversation, a contextual turn or an ambiguous
+        // request keeps the dialogue-only set (answer/clarify/noAction): the
+        // model must stay free to reply in plain text, and an ambiguous phrase is
+        // answered with one clarifying question rather than a guessed action.
+        // Only a music wish or a hard search widens the menu to the selection and
+        // transport kinds, so a free or compound music request is understood. The
+        // transport kinds are reachable from a wish answer because the handler
+        // below executes `.startMusic/.pause/.resume/.next/.previous/.like/
+        // .dislike`. Every returned step still crosses `ActionValidator`
         // (allow-list, single step, no empty/duplicate search) before it runs.
-        let allowed: Set<AIActionKind> = [
-            .answer, .clarify, .noAction,
-            .startMusic, .pause, .resume, .next, .previous, .like, .dislike,
-            .playQuery, .queueQuery, .musicSelection,
-        ]
+        var allowed: Set<AIActionKind> = [.answer, .clarify, .noAction]
         let normalized = VoiceIntentParser.normalize(text)
+        if route == .model(.musicWish) || ["а теперь музыку", "нет не эту", "нет другую", "нет давай "].contains(where: normalized.hasPrefix) {
+            allowed.formUnion([.musicSelection, .playQuery, .queueQuery,
+                               .startMusic, .pause, .resume, .next, .previous, .like, .dislike])
+        } else if route == .model(.hardSearch) || ["поставь ", "включи ", "добавь "].contains(where: normalized.hasPrefix) {
+            allowed.formUnion([.playQuery, .queueQuery])
+        }
         var promptContext = conversation
         if let company = companyContext?() {
             promptContext.companyNames = company.names

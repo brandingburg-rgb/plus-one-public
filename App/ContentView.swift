@@ -1773,6 +1773,15 @@ final class OneMusicLoginTest:
         clock.update(sample, playing: false)
         snapshot = sample
         observedPlayback = playing ? .playing : .paused
+        // Fixture parity with the real snapshot path in `refreshSnapshot`: a real
+        // playing sample records the confirmed track, which the Play button uses
+        // to resume after a pause. Without this the mock never set `playedSong`,
+        // so a resume decision could not be exercised against the honest
+        // transport label.
+        if playing {
+            hasPlayed = true
+            if let song = sample.songKey { playedSong = song }
+        }
     }
 
     static func makeMockKaraoke() -> KaraokeStore {
