@@ -1,4 +1,4 @@
-﻿import SwiftUI
+import SwiftUI
 import WebKit
 import Combine
 import Foundation
@@ -7772,16 +7772,11 @@ struct ContentView: View, MusicCommandHandling {
             let confirmedPlaying = test.isPlaying
             let pendingStart = queueNavigation.pending != nil || flow.intent != nil
             let transportIcon = confirmedPlaying ? "pause.fill" : (pendingStart ? "stop.fill" : "play.fill")
-            let transportLabel: String
-            if confirmedPlaying {
-                transportLabel = "Пауза"
-            } else if pendingStart {
-                transportLabel = "Запуск не подтверждён. Отменить"
-            } else if test.failedWidgetStart != nil {
-                transportLabel = "Повторить запуск"
-            } else {
-                transportLabel = "Воспроизвести"
-            }
+            let transportLabel = confirmedPlaying
+                ? "Пауза"
+                : (pendingStart
+                    ? "Запуск не подтверждён. Отменить"
+                    : (test.failedWidgetStart != nil ? "Повторить запуск" : "Воспроизвести"))
 
             HStack(spacing: 26) {
 
