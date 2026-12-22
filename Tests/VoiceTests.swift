@@ -369,6 +369,106 @@ final class VoiceCoordinatorTests: XCTestCase {
         system.synthesis.finishNow()
     }
 
+    /// P0-2: only the open window plus a confirmed track widens the free
+    /// follow-up menu to the music kinds — never a hardcoded mood/phrase list.
+    func testTheMusicMenuOpensOnlyInsideTheWindowWithAConfirmedTrack() {
+        XCTAssertTrue(VoiceSessionCoordinator.opensMusicMenuForFreeFollowUp(
+            windowActive: true, trackConfirmed: true))
+        XCTAssertFalse(VoiceSessionCoordinator.opensMusicMenuForFreeFollowUp(
+            windowActive: true, trackConfirmed: false))
+        XCTAssertFalse(VoiceSessionCoordinator.opensMusicMenuForFreeFollowUp(
+            windowActive: false, trackConfirmed: true))
+    }
+
+    /// P0-2 end-to-end: inside the open follow-up window, with a track confirmed,
+    /// a free adjustment ("а теперь пожёстче") reaches the model with the music
+    /// menu open, so Плюсик can change the wave instead of only talking. The
+    /// opener mirrors the proven party-window flow.
+    func testInWindowFreeAdjustmentReachesTheModelWithTheMusicMenuOpen() async throws {
+        struct Keys: AIKeyStorage {
+            func read() throws -> String? { "fixture-only" }
+            func replace(_ key: String) throws {}
+            func remove(_ key: String) throws {}
+        }
+        let suite = "test.voice.menu." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var menus: [String] = []
+        let settings = AISettings(keys: Keys(), defaults: defaults, transport: { request in
+            let system = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+                .flatMap { $0["messages"] as? [[String: String]] }?.first?["content"] ?? ""
+            menus.append(system)
+            let outcome = #"{"kind":"answer","text":"Сделаю пожёстче."}"#
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": outcome]]]])
+            return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                                                        httpVersion: nil, headerFields: nil)))
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        let system = makeSystem(phrases: ["открой викторину", "а теперь пожёстче"])
+        system.coordinator.attachAI(settings)
+        system.router.observedPlayback = VoicePlaybackEvidence(
+            song: SongKey(title: "Changes", artist: "2Pac", durationSeconds: 260),
+            generation: 1, playing: true, confirmedMetadata: true)
+        system.coordinator.setParty(enabled: true, foreground: true, module: .dictation)
+        defer { system.coordinator.setParty(enabled: false, foreground: true, module: .dictation) }
+        system.coordinator.entertainmentCommand = { phrase, _ in phrase == "открой викторину" ? "Открываю" : nil }
+        // First turn opens the bounded window the same way the proven flow does.
+        await waitUntil { system.speech.wakeRunning }
+        system.speech.emitWake("Плюсик, открой викторину", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        system.synthesis.finishNow()
+        await waitUntil { system.coordinator.partyCapture == .followUp }
+        XCTAssertEqual(system.coordinator.partyCapture, .followUp, "the turn opened the follow-up window")
+        XCTAssertTrue(menus.isEmpty, "the opening turn was handled locally")
+        // Second turn: the free adjustment inside the window while a track plays.
+        system.speech.emitWake("а теперь пожёстче", final: true)
+        await waitUntil { system.coordinator.state == .speaking }
+        await waitUntil { !menus.isEmpty }
+        XCTAssertTrue(menus.last?.contains("musicSelection") == true,
+                      "inside the window the music menu is open, with no hardcoded mood list")
+        XCTAssertTrue(menus.last?.contains("startMusic") == true)
+        system.synthesis.finishNow()
+    }
+
+    /// P0-2: the same free adjustment with no open window keeps the dialogue-only
+    /// menu, so the widening is caused by the window — never by the phrase.
+    func testOutsideTheWindowAFreeAdjustmentKeepsTheDialogueOnlyMenu() async throws {
+        struct Keys: AIKeyStorage {
+            func read() throws -> String? { "fixture-only" }
+            func replace(_ key: String) throws {}
+            func remove(_ key: String) throws {}
+        }
+        let suite = "test.voice.menu.out." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var menus: [String] = []
+        let settings = AISettings(keys: Keys(), defaults: defaults, transport: { request in
+            let system = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+                .flatMap { $0["messages"] as? [[String: String]] }?.first?["content"] ?? ""
+            menus.append(system)
+            let outcome = #"{"kind":"answer","text":"Пожёстче — это по настроению."}"#
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": outcome]]]])
+            return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                                                        httpVersion: nil, headerFields: nil)))
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        let system = makeSystem(phrases: ["а теперь пожёстче"])
+        system.coordinator.attachAI(settings)
+        system.router.observedPlayback = VoicePlaybackEvidence(
+            song: SongKey(title: "Changes", artist: "2Pac", durationSeconds: 260),
+            generation: 1, playing: true, confirmedMetadata: true)
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        await waitUntil { system.coordinator.state == .speaking }
+        await waitUntil { !menus.isEmpty }
+        XCTAssertTrue(menus.last?.contains("musicSelection") == false,
+                      "with no open window the same phrase stays dialogue-only")
+        system.synthesis.finishNow()
+    }
+
     func testSpokenTextAndStrictDoubleEncoding() throws {
         XCTAssertEqual(SpokenReply.clean(#"**BMW** «M3»\nстоит 2,5 млн. \"Lose Yourself\"!"#), "BMW M3 стоит 2,5 млн. Lose Yourself!")
         XCTAssertEqual(SpokenReply.clean("Один. Два. Три. Четыре.", brief: true), "Один. Два. Три.")

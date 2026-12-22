@@ -888,6 +888,15 @@ final class VoiceSessionCoordinator: ObservableObject {
         return words.contains { !filler.contains(String($0)) }
     }
 
+    /// P0-2: inside the open follow-up window, a request spoken while a track is
+    /// confirmed is likely a request to change the music ("а теперь пожёстче"),
+    /// so the music menu is opened for it. This is decided structurally — the
+    /// window is active and a track is confirmed — never by matching a hardcoded
+    /// mood, genre or phrase list.
+    static func opensMusicMenuForFreeFollowUp(windowActive: Bool, trackConfirmed: Bool) -> Bool {
+        windowActive && trackConfirmed
+    }
+
     private func watchFollowUp(owner: UUID) {
         wakeDeadline?.cancel()
         let delay = max(0, followUp.deadline - ProcessInfo.processInfo.systemUptime)
@@ -1707,7 +1716,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         cloudTurn = id
         aiHost.allowsModel = true
         diagnostics.intelligence = "character=\(settings.personality.character.rawValue) profanity=\(settings.personality.profanity.rawValue) initiative=\(settings.personality.initiative) primary=\(PlusikModelCatalog.title(settings.model)) reserve=\(settings.fallbackModel.isEmpty ? "—" : PlusikModelCatalog.title(settings.fallbackModel))"
-        conversation.currentTrack = router?.observePlayback().flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
+        let playingSong = router?.observePlayback()
+        conversation.currentTrack = playingSong.flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
         // AI-001: the model may act, not only answer, but the menu still follows
         // the route. A pure conversation, a contextual turn or an ambiguous
         // request keeps the dialogue-only set (answer/clarify/noAction): the
@@ -1721,7 +1731,16 @@ final class VoiceSessionCoordinator: ObservableObject {
         // (allow-list, single step, no empty/duplicate search) before it runs.
         var allowed: Set<AIActionKind> = [.answer, .clarify, .noAction]
         let normalized = VoiceIntentParser.normalize(text)
-        if route == .model(.musicWish) || ["а теперь музыку", "нет не эту", "нет другую", "нет давай "].contains(where: normalized.hasPrefix) {
+        // P0-2: a free follow-up inside the open window that arrives while music
+        // is playing may reasonably be a request to change it ("а теперь
+        // пожёстче"), so the music menu is opened there too. This is decided
+        // structurally — window open, a track confirmed — never by matching a
+        // hardcoded mood/phrase list.
+        let freeMusicFollowUp = Self.opensMusicMenuForFreeFollowUp(
+            windowActive: followUp.isActive(now: ProcessInfo.processInfo.systemUptime),
+            trackConfirmed: playingSong?.confirmedMetadata == true)
+        if route == .model(.musicWish) || freeMusicFollowUp
+            || ["а теперь музыку", "нет не эту", "нет другую", "нет давай "].contains(where: normalized.hasPrefix) {
             allowed.formUnion([.musicSelection, .playQuery, .queueQuery,
                                .startMusic, .pause, .resume, .next, .previous, .like, .dislike])
         } else if route == .model(.hardSearch) || ["поставь ", "включи ", "добавь "].contains(where: normalized.hasPrefix) {
