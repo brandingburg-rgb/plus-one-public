@@ -24,6 +24,35 @@
   Нужен не-GPL русский lexicon/G2P. Проверяю voicegarden-lexicons + пример tts-vits-lexicon.
 - Следующий шаг: Windows smoke 2.x runtime + русский lexicon с ТОЙ ЖЕ моделью; затем адаптер/линковка.
 
+### Итог по Дмитрию (22.12.2026) — путь уже построен, ожидаем физическую проверку
+
+- **Главное:** приватный CI-пайплайн «iPadOS local voice (private)» (`gh` workflow `456291982`,
+  файл `.github/workflows/ipad-local-voice.yml`, НЕ в публичном снапшоте) уже собирает рабочий
+  Release: sherpa-onnx 1.13.6 static XCFramework + ONNX Runtime 1.27.1 + веса Дмитрия
+  (`vits-piper-ru_RU-dmitri-medium.tar.bz2`), всё по SHA-256. Прогон `49764230799` (16.12.2026):
+  шаг «Build and package the local-voice Release» — ✓, упал ТОЛЬКО флейки-юнит `testBuild26Review`/UI
+  (то же самое, что и публичный Build 28; exit 65), а не сборка.
+- **Артефакт скачан и проверен локально (реальные байты):** `plusone-local-voice-release`
+  (`PlusOne-Release.zip`, 78 774 019 байт). Внутри: `PlusOne.app/PlusOne` — **Mach-O arm64**
+  (`cputype 0x0100000C`), в бинаре присутствуют `SherpaOnnxCreateOfflineTts` и `OrtGetApiBase`
+  (runtime реально слинкован), плюс `DmitriVoice/ru_RU-dmitri-medium.onnx` (63 149 192 байт) и
+  `tokens.txt`. Значит локальный Дмитрий на iOS **собирается и линкуется**, дефект Build 28 закрыт
+  в приватной сборке.
+- **Лицензия:** 1.13.6 статически несёт GPLv3 eSpeak NG, поэтому она остаётся ТОЛЬКО в приватной
+  (непереданной) сборке. В публичный IPA её класть нельзя.
+- **GPL-free альтернатива для публичного IPA (находка):** Supertonic 3 (`supertonic-3-ru`, sid 0–9,
+  24 кГц) — в sherpa-onnx 2.x имеет **встроенный текстовый фронтенд без eSpeak/lexicon**
+  (C API: PocketTTS и Supertonic не требуют lexicon). Адаптер уже содержит
+  `SherpaOnnxOfflineTtsSupertonicModelConfig`, а upstream-модель — int8-пакет из 4 onnx + tts.json +
+  unicode_indexer.bin + voice.bin. Это ДРУГОЙ голос, не Дмитрий; выбор — за владельцем.
+- **Решение (нужна авторизация владельца):** демо Build 29 = приватная сборка с реальным Дмитрием
+  (то, что просило ТЗ), плюс физическая приёмка. Публичный CI-прогон на Windows не заменяет
+  проверку Дмитрия (published IPA — только Apple TTS).
+- Следующий шаг: собрать Build 29 в приватном пайплайне (версия уже поднята), скачать Release,
+  упаковать IPA, проверить SHA/размер/хеш; при желании — отдельно оценить Supertonic-ru для
+  публичного IPA.
+
+
 ## P0-2 Плюсик понимает свободную речь (22.12.2026)
 
 - Требование ТЗ (стр. 28) свежее старого теста: в ограниченном окне 10 c после ответа
