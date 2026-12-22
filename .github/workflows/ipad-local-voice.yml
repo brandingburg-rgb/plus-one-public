@@ -1,0 +1,88 @@
+name: iPadOS local voice (personal Dmitri)
+
+# Personal, non-commercial build of the local Дмитрий voice, run on the owner's
+# free public CI because the private archive's Actions are billing-blocked.
+#
+# LICENSING — PERSONAL USE ONLY, NOT FOR DISTRIBUTION:
+#   This build statically links the GPLv3 eSpeak NG phonemizer embedded in the
+#   official sherpa-onnx v1.13.6 iOS XCFramework, plus Microsoft ONNX Runtime
+#   (the sherpa framework only references it, it does not contain it), and
+#   embeds the approved Piper ru_RU-dmitri-medium weights. Linking GPLv3 code
+#   makes the resulting binary distributable only as GPLv3. It is produced ONLY
+#   for the owner's personal, non-conveyed use: do NOT create a GitHub Release
+#   from it and do NOT redistribute it. Before any commercial or public release,
+#   either comply with GPLv3 or replace the phonemizer. The public `ipad-ci.yml`
+#   pipeline keeps Apple TTS and downloads none of these components.
+#
+# Artifacts use a 1-day retention so the GPLv3-linked binary is not kept on a
+# public server longer than the owner needs to download it.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'ci/local-voice-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plusone-local-voice-${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  local-voice:
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      SHERPA_ZIP_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v1.13.6-ios-static.xcframework.zip
+      SHERPA_ZIP_SHA256: 0b8c880357e653af18c5f9c6e8b3c045e85b98403c00ff25692a1261d31aa332
+      # The sherpa-onnx static framework says `SHERPA_ONNXRUNTIME_VERSION=1.27.1`
+      # and references ONNX Runtime without containing it, so ORT's matching
+      # static XCFramework is pinned and verified here as well.
+      ORT_ZIP_URL: https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.27.1/onnxruntime-ios-static-xcframework-1.27.1.xcframework.zip
+      ORT_ZIP_SHA256: 985deaff345c7bcfbe4979b2daeec09d7a745b1e9cb73f37f4077364eb578e62
+      MODEL_TAR_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2
+      MODEL_TAR_SHA256: c86d0803737de13d441923ff3b3f309482fab8d7af3ec85949942809eb9a3660
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the sherpa-onnx iOS runtime
+        run: |
+          curl -fsSL "$SHERPA_ZIP_URL" -o sherpa.zip
+          echo "$SHERPA_ZIP_SHA256  sherpa.zip" | shasum -a 256 -c -
+          unzip -q sherpa.zip -d sherpa
+      - name: Fetch and verify the ONNX Runtime iOS runtime
+        run: |
+          curl -fsSL "$ORT_ZIP_URL" -o onnxruntime.zip
+          echo "$ORT_ZIP_SHA256  onnxruntime.zip" | shasum -a 256 -c -
+          unzip -q onnxruntime.zip -d onnxruntime
+      - name: Fetch and verify the approved Dmitri weights
+        run: |
+          curl -fsSL "$MODEL_TAR_URL" -o model.tar.bz2
+          echo "$MODEL_TAR_SHA256  model.tar.bz2" | shasum -a 256 -c -
+          mkdir -p model
+          tar -xjf model.tar.bz2 -C model --strip-components=1
+      - name: Build and package the local-voice Release
+        run: bash scripts/test-ipad-local-voice.sh release "$PWD/sherpa/sherpa-onnx.xcframework" "$PWD/onnxruntime/onnxruntime.xcframework" "$PWD/model"
+      - name: Upload the local-voice Release ZIP
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plusone-local-voice-release
+          path: artifacts/local-voice/PlusOne-Release.zip
+          if-no-files-found: error
+          retention-days: 1
+      - name: Run the shared regression suite on a simulator
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-ipad-local-voice.sh checks "$PWD/sherpa/sherpa-onnx.xcframework" "$PWD/onnxruntime/onnxruntime.xcframework" "$PWD/model"
+      - name: Upload the local-voice logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plusone-local-voice-logs
+          path: artifacts/local-voice/
+          if-no-files-found: warn
+          retention-days: 1
