@@ -115,3 +115,24 @@
 - Публичная ветка обновлена `38da7c8..5ab5a11`, тег `ci/ipad-v11.0-build29` → прогон
   `51047303183` (в процессе, публичный, бесплатный). Стадия B (приватный Дмитрий-IPA) всё ещё
   заблокирована биллингом приватного репозитория (действие владельца).
+
+## Итог публичного прогона 51047303183 (22.12.2026) — стадия A закрыта
+
+- Прогон завершился `failure`, но **только из-за пре-существующего флаки-UI-теста**
+  `PlusOneUITests/testBuild26Review` (`Switch never became hittable`, `Failed to tap "Готово"`).
+- `test-summary.json`: `totalTestCount 283`, `passedTests 282`, `failedTests 1` — ровно этот тест.
+  Шаг юнит-тестов отдельно: **261 тест, 0 провалов**.
+- Все 6 новых тестов Build 29 прошли по имени: `testFreeDescriptionStartsAsALocalSearchWithoutAnyHardcodedList`,
+  `testFreeDescriptionRecoversOnceThroughTheModelOnAnEmptySearch`,
+  `testInWindowFreeAdjustmentReachesTheModelWithTheMusicMenuOpen`,
+  `testOutsideTheWindowAFreeAdjustmentKeepsTheDialogueOnlyMenu`,
+  `testRecommenderSpreadsArtistsAcrossTheAutomaticTail`, `testRecommenderCountsGuestTasteInScoring`.
+- Шаг «Build the unsigned release for a physical iPad» — **success**: `platform IOS`,
+  `minos 17.0`, `iphoneos26.2`, CFBundleShortVersionString 11.0.2, CFBundleVersion 29.
+- Артефакт скачан (`plusone-ipad-51047303183-1`, 222 670 455 байт), упакован на Windows
+  `scripts/package-ipad.ps1` из Release-ZIP → `artifacts/windows/PlusOne-iPadOS-v11.0.2-unsigned.ipa`,
+  **14 582 694 байт**, SHA-256 `AB0F5E3FD0A2CD6B6E2EA7399AF085A8EAD56A32AFC1DCE471A43B13F9663647`
+  (arm64, iOS device, minos 17.0, без профиля).
+- Полный отчёт по ID: `docs/V11_0_2_BUILD29_REPORT.md`.
+- Стадия A (публичный IPA, Apple TTS) — **DONE**. Стадия B (реальный Дмитрий) — **BLOCKED**
+  биллингом приватного репозитория (действие владельца: GitHub → Billing & plans).
