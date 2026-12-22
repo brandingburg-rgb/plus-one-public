@@ -140,6 +140,72 @@ export const SCENARIOS = [
   {"id":"host30","genre":"cancel","phrase":"отдыхай","route":"local","expectAction":["noAction"],"applicationState":"conversation-open","expectedEffect":"close-dialogue"},
   {"id":"host31","genre":"errors","phrase":"музыка не запустилась, давай следующую","route":"local","expectAction":["next"],"applicationState":"launch-failed","expectedEffect":"recover-next"},
   {"id":"host32","genre":"clarify","phrase":"вторую","route":"local","expectAction":["noAction"],"applicationState":"choice-prompt","expectedEffect":"select-confirmed-option"},
+
+  // --- P0-2: a free description is an ordinary local search first ---
+  // The app tries the real catalog on device; only an empty result earns one
+  // recovery model call, so these are route 'local' with an honest search.
+  { id: 'f01', genre: 'search', phrase: 'включи школьные дискотеки', route: 'local', expectAction: ['playQuery', 'noAction'], requireQuery: false, noInventedId: true },
+  { id: 'f02', genre: 'search', phrase: 'поставь цирковые песни', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f03', genre: 'search', phrase: 'включи хиты девяностых', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f04', genre: 'search', phrase: 'поставь музыку для дороги', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f05', genre: 'search', phrase: 'включи то что нравится гостям', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f06', genre: 'search', phrase: 'поставь что нибудь из нулевых', route: 'model', expectAction: ['playQuery', 'musicSelection', 'startMusic'], requireQuery: true },
+
+  // --- P0-2: a free follow-up inside the bounded window, no name needed ---
+  { id: 'f07', genre: 'context', phrase: 'а теперь сделай пожёстче',
+    context: [{ role: 'person', text: 'включи баста сансара' }, { role: 'plusik', text: 'Включаю Баста — Сансара' }],
+    route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'] },
+  { id: 'f08', genre: 'context', phrase: 'а теперь русское',
+    context: [{ role: 'person', text: 'включи что нибудь повеселее' }, { role: 'plusik', text: 'Включаю что-нибудь повеселее' }],
+    route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'] },
+  { id: 'f09', genre: 'context', phrase: 'а какая у них самая быстрая',
+    context: [{ role: 'person', text: 'расскажи про BMW' }, { role: 'plusik', text: 'BMW выпускает автомобили.' }],
+    route: 'model', expectAction: ['answer', 'clarify'], expectSay: true },
+  { id: 'f10', genre: 'context', phrase: 'а кто у неё конкуренты',
+    context: [{ role: 'person', text: 'расскажи про BMW' }, { role: 'plusik', text: 'BMW выпускает автомобили.' }],
+    route: 'model', expectAction: ['answer', 'clarify'], expectSay: true },
+  { id: 'f11', genre: 'mood', phrase: 'сделай пожёстче', route: 'model', expectAction: ['musicSelection', 'playQuery', 'clarify'], allowClarify: true },
+  { id: 'f12', genre: 'mood', phrase: 'добавь что-нибудь поспокойнее', route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'], requireQuery: true },
+  { id: 'f13', genre: 'mood', phrase: 'смени настроение на грустное', route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'], requireQuery: true },
+  { id: 'f14', genre: 'search', phrase: 'включи что-то похожее на то что играет', route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'], requireQuery: true },
+  { id: 'f15', genre: 'search', phrase: 'поставь подборку для тренировки', route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'], requireQuery: true },
+  { id: 'f16', genre: 'search', phrase: 'включи зарубежные хиты двухтысячных', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+
+  // --- P0-2/P0-3: more free descriptions that stay honest local searches ---
+  { id: 'f17', genre: 'search', phrase: 'включи пионерские песни', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f18', genre: 'search', phrase: 'поставь советскую эстраду', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f19', genre: 'search', phrase: 'включи клубную музыку', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f20', genre: 'search', phrase: 'поставь детские песни', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f21', genre: 'search', phrase: 'включи свадебные песни', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f22', genre: 'search', phrase: 'включи новогодние хиты', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f23', genre: 'search', phrase: 'включи дорожные хиты', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+  { id: 'f24', genre: 'search', phrase: 'включи русский рок', route: 'local', expectAction: ['playQuery', 'noAction'], noInventedId: true },
+
+  // --- P0-2: free wishes that carry a wish marker still reach the model ---
+  { id: 'f25', genre: 'mood', phrase: 'включи что-нибудь под гитару', route: 'model', expectAction: ['playQuery', 'musicSelection', 'startMusic'], requireQuery: true },
+  { id: 'f26', genre: 'mood', phrase: 'поставь что-то весёлое', route: 'model', expectAction: ['playQuery', 'musicSelection', 'startMusic'], requireQuery: true },
+  { id: 'f27', genre: 'mood', phrase: 'хочу послушать что-нибудь новое', route: 'model', expectAction: ['playQuery', 'musicSelection', 'startMusic'], requireQuery: true },
+  { id: 'f28', genre: 'mood', phrase: 'поставь похожее на кино', route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'] },
+  { id: 'f29', genre: 'mood', phrase: 'включи в духе дафт панк', route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'] },
+  { id: 'f30', genre: 'mood', phrase: 'поставь что-нибудь для готовки', route: 'model', expectAction: ['playQuery', 'musicSelection', 'startMusic'], requireQuery: true },
+  { id: 'f31', genre: 'mood', phrase: 'сделай повеселее', route: 'model', expectAction: ['musicSelection', 'playQuery', 'clarify'], allowClarify: true },
+
+  // --- P0-2: substantial free follow-ups inside the window, no name needed ---
+  { id: 'f32', genre: 'context', phrase: 'а теперь потише',
+    context: [{ role: 'person', text: 'включи что нибудь повеселее' }, { role: 'plusik', text: 'Включаю что-нибудь повеселее' }],
+    route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'] },
+  { id: 'f33', genre: 'context', phrase: 'а можно погрустнее',
+    context: [{ role: 'person', text: 'включи весёлую музыку' }, { role: 'plusik', text: 'Включаю что-нибудь повеселее' }],
+    route: 'model', expectAction: ['musicSelection', 'playQuery', 'startMusic'] },
+  { id: 'f34', genre: 'context', phrase: 'расскажи подробнее',
+    context: [{ role: 'person', text: 'расскажи про BMW' }, { role: 'plusik', text: 'BMW выпускает автомобили.' }],
+    route: 'model', expectAction: ['answer', 'clarify'], expectSay: true },
+  { id: 'f35', genre: 'context', phrase: 'а что ты думаешь об этом',
+    context: [{ role: 'person', text: 'расскажи про джаз' }, { role: 'plusik', text: 'Джаз — это импровизация.' }],
+    route: 'model', expectAction: ['answer', 'clarify'], expectSay: true },
+  { id: 'f36', genre: 'context', phrase: 'а какие у неё ещё песни',
+    context: [{ role: 'person', text: 'включи баста сансара' }, { role: 'plusik', text: 'Включаю Баста — Сансара' }],
+    route: 'model', expectAction: ['answer', 'playQuery', 'musicSelection', 'clarify'], allowClarify: true },
 ];
 
 // True when a spoken answer is expected from a dialogue scenario.
