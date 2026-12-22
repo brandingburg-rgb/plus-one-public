@@ -134,5 +134,11 @@
   **14 582 694 байт**, SHA-256 `AB0F5E3FD0A2CD6B6E2EA7399AF085A8EAD56A32AFC1DCE471A43B13F9663647`
   (arm64, iOS device, minos 17.0, без профиля).
 - Полный отчёт по ID: `docs/V11_0_2_BUILD29_REPORT.md`.
+- **Проверка IPA (reuse `verify-1101-ipa.mjs` с версией 11.0.2/29):** 10 записей, CRC каждой OK;
+  payload и бинарник **побайтово совпадают с CI**; arm64 iOS device, `minos 17.0`, режим 0755,
+  app.plusone.ipad, 11.0.2 (29), без подписи/профиля/шифрования, секретов нет; приватных
+  компонентов Дмитрия нет ни в бинарнике (`SherpaOnnxCreateOfflineTts`/`espeak`/`onnxruntime`
+  отсутствуют), ни в payload (`.onnx`/`.framework`/`DmitriVoice/` нет). Лог:
+  `.build/validation/verify-1102-build29.json`; бинарник SHA-256 `F6615B7F49AD…7B36`.
 - Стадия A (публичный IPA, Apple TTS) — **DONE**. Стадия B (реальный Дмитрий) — **BLOCKED**
   биллингом приватного репозитория (действие владельца: GitHub → Billing & plans).
