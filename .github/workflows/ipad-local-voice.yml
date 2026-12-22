@@ -1,21 +1,35 @@
 name: iPadOS local voice (personal Dmitri)
 
-# Personal, non-commercial build of the local Дмитрий voice, run on the owner's
-# free public CI because the private archive's Actions are billing-blocked.
+# Builds the personal, non-commercial +ONE app whose PRIMARY voice is the local
+# Дмитрий Piper model. It runs on the owner's free PUBLIC CI because the private
+# archive's Actions are billing-blocked, and it delivers the result ENCRYPTED so
+# that only the owner can open the IPA.
+#
+# PERMANENT REQUIREMENTS for every personal build (do not weaken):
+#   1. Дмитрий (Piper ru_RU-dmitri-medium) is the default voice.
+#   2. The voice runs fully locally: no internet, VPN or paid API is used by it.
+#   3. The model and every required runtime component are embedded in the build.
+#   4. Apple TTS is only the emergency fallback, never the expected result.
+#   5. A build without Дмитрий is a FAILURE: this pipeline fails the run if the
+#      model or the linked engine symbols (SherpaOnnxCreateOfflineTts /
+#      OrtGetApiBase) are missing.
+#   6. Before any public or commercial distribution a TTS license audit is
+#      mandatory (see PROJECT_STATUS.md / HANDOFF.md).
 #
 # LICENSING — PERSONAL USE ONLY, NOT FOR DISTRIBUTION:
-#   This build statically links the GPLv3 eSpeak NG phonemizer embedded in the
+#   The build statically links the GPLv3 eSpeak NG phonemizer embedded in the
 #   official sherpa-onnx v1.13.6 iOS XCFramework, plus Microsoft ONNX Runtime
 #   (the sherpa framework only references it, it does not contain it), and
-#   embeds the approved Piper ru_RU-dmitri-medium weights. Linking GPLv3 code
-#   makes the resulting binary distributable only as GPLv3. It is produced ONLY
-#   for the owner's personal, non-conveyed use: do NOT create a GitHub Release
-#   from it and do NOT redistribute it. Before any commercial or public release,
-#   either comply with GPLv3 or replace the phonemizer. The public `ipad-ci.yml`
-#   pipeline keeps Apple TTS and downloads none of these components.
+#   embeds the approved Piper weights. Linking GPLv3 code makes the resulting
+#   binary distributable only as GPLv3. Because this repository is PUBLIC, the
+#   packaged Release ZIP is AES-256 encrypted with an owner-only key (repo
+#   secrets) BEFORE any upload, and only the ciphertext is published, so no
+#   usable copy is conveyed to third parties. Do NOT create a GitHub Release
+#   from it. Before any commercial or public release, either comply with GPLv3
+#   or replace the phonemizer. The public `ipad-ci.yml` pipeline keeps Apple TTS
+#   and downloads none of these components.
 #
-# Artifacts use a 1-day retention so the GPLv3-linked binary is not kept on a
-# public server longer than the owner needs to download it.
+# Artifacts use a 1-day retention so even the ciphertext is short-lived.
 
 on:
   workflow_dispatch:
@@ -67,12 +81,37 @@ jobs:
           tar -xjf model.tar.bz2 -C model --strip-components=1
       - name: Build and package the local-voice Release
         run: bash scripts/test-ipad-local-voice.sh release "$PWD/sherpa/sherpa-onnx.xcframework" "$PWD/onnxruntime/onnxruntime.xcframework" "$PWD/model"
-      - name: Upload the local-voice Release ZIP
+      - name: Encrypt the Release ZIP for owner-only delivery
+        env:
+          LOCAL_VOICE_AES_KEY: ${{ secrets.LOCAL_VOICE_AES_KEY }}
+          LOCAL_VOICE_AES_IV: ${{ secrets.LOCAL_VOICE_AES_IV }}
+        run: |
+          set -euo pipefail
+          plain=artifacts/local-voice/PlusOne-Release.zip
+          enc=artifacts/local-voice/PlusOne-Release.zip.enc
+          test -f "$plain" || { echo "the Release ZIP is missing" >&2; exit 5; }
+          test -n "$LOCAL_VOICE_AES_KEY" && test -n "$LOCAL_VOICE_AES_IV" \
+            || { echo "delivery secrets LOCAL_VOICE_AES_KEY/IV are not set" >&2; exit 5; }
+          # AES-256-CBC with an explicit key and IV: no KDF is involved, so the
+          # ciphertext is byte-identical under the runner's OpenSSL/LibreSSL and
+          # the owner's OpenSSL 3, and the owner can always decrypt it.
+          openssl enc -aes-256-cbc -K "$LOCAL_VOICE_AES_KEY" -iv "$LOCAL_VOICE_AES_IV" -nosalt \
+            -in "$plain" -out "$enc"
+          openssl enc -d -aes-256-cbc -K "$LOCAL_VOICE_AES_KEY" -iv "$LOCAL_VOICE_AES_IV" -nosalt \
+            -in "$enc" -out /tmp/roundtrip.zip
+          cmp "$plain" /tmp/roundtrip.zip
+          rm -f /tmp/roundtrip.zip
+          echo "encryption round-trip verified"
+          shasum -a 256 "$plain" "$enc" | tee artifacts/local-voice/sha256.txt
+      - name: Remove the plaintext Release ZIP before any upload
+        if: always()
+        run: rm -f artifacts/local-voice/PlusOne-Release.zip
+      - name: Upload the encrypted local-voice Release
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: plusone-local-voice-release
-          path: artifacts/local-voice/PlusOne-Release.zip
+          name: plusone-local-voice-release-encrypted
+          path: artifacts/local-voice/PlusOne-Release.zip.enc
           if-no-files-found: error
           retention-days: 1
       - name: Run the shared regression suite on a simulator
@@ -83,6 +122,12 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: plusone-local-voice-logs
-          path: artifacts/local-voice/
+          # The plaintext ZIP and the ciphertext are excluded: the ZIP must never
+          # leave the runner unencrypted, and the ciphertext is delivered by the
+          # dedicated artifact above.
+          path: |
+            artifacts/local-voice/
+            !artifacts/local-voice/PlusOne-Release.zip
+            !artifacts/local-voice/PlusOne-Release.zip.enc
           if-no-files-found: warn
           retention-days: 1

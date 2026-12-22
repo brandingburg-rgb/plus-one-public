@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Build + test + package the local-voice (Дмитрий) app on macOS.
 #
+# PERMANENT REQUIREMENTS for every personal build (do not weaken):
+#   1. Дмитрий is the default voice; Apple TTS is only the emergency fallback.
+#   2. The voice runs fully locally: no internet, VPN or paid API.
+#   3. The model and every required runtime component are embedded here, and this
+#      script fails the run (non-zero exit) if the approved model or the linked
+#      engine symbols are missing — a build without Дмитрий is a FAILURE, never
+#      an accepted result.
+#   4. Before any public or commercial distribution a TTS license audit is
+#      mandatory (see PROJECT_STATUS.md / HANDOFF.md).
+#
 # PERSONAL, NON-COMMERCIAL BUILD. It links the statically embedded GPLv3
 # eSpeak NG inside the official sherpa-onnx XCFramework, plus Microsoft ONNX
 # Runtime (which the sherpa framework only references, it does not contain it),
