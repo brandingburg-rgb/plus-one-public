@@ -456,6 +456,13 @@ final class VoiceSessionCoordinator: ObservableObject {
     /// another recovery. Set only by the local `.playQuery` branch, never by a
     /// search the model itself suggested.
     private var localRecoveryPending: String?
+    /// P0-2: whether the phrase that started the current model turn arrived while
+    /// the bounded follow-up window was open. `handleWakeSegment` closes the
+    /// window before `processPhrase` runs, so this captured flag — not a live
+    /// `followUp.isActive` read — is the honest signal for widening the free
+    /// follow-up menu to the music kinds. It is consumed once, at the top of
+    /// `processPhrase`, so it never leaks into a later, unrelated turn.
+    private var acceptedInFollowUpWindow = false
     private var pendingCatalogChoice: (options: [CatalogTrack], deadline: Double, repeated: Bool)?
     private var conversationID = UUID()
     private var eventOrigin: Double?
@@ -984,6 +991,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func beginWakeCandidate(now: Double) {
         guard wakeCandidate == nil else { return }
+        acceptedInFollowUpWindow = false
         let turn = beginTurn()
         health.commandSource = "wake"
         eventOrigin = now
@@ -1113,6 +1121,10 @@ final class VoiceSessionCoordinator: ObservableObject {
         expireConversationAfterIdle()
         diagnostics.conversationID = conversationID.uuidString
         if addressed == nil && !namedContinuation { note("followUpAccepted") }
+        // P0-2: the window is cancelled on the next line, so remember that this
+        // phrase arrived while it was still open. The model turn can then still
+        // widen a free follow-up to the music kinds ("а теперь пожёстче").
+        acceptedInFollowUpWindow = followUpAllowed
         followUp.cancel()
         state = .thinking
         commandStarted = Date()
@@ -1222,6 +1234,7 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     func start() {
         guard !state.isBusy else { return }
+        acceptedInFollowUpWindow = false
         hostTimer?.cancel()
         suspendWake()
         let now = ProcessInfo.processInfo.systemUptime
@@ -1579,6 +1592,10 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     private func processPhrase(_ text: String) {
         mark("routingStartedMs")
+        // P0-2: consume the follow-up-window flag captured when this phrase was
+        // accepted. It is spent here so a later turn can never inherit it.
+        let withinFollowUpWindow = acceptedInFollowUpWindow
+        acceptedInFollowUpWindow = false
         detailed = ["подробно", "подробнее", "развернуто"].contains { VoiceIntentParser.normalize(text).contains($0) }
         if VoiceIntentParser.normalize(text) == "что ты обо мне помнишь", let localMemory {
             suppressHistory = true
@@ -1737,7 +1754,7 @@ final class VoiceSessionCoordinator: ObservableObject {
         // structurally — window open, a track confirmed — never by matching a
         // hardcoded mood/phrase list.
         let freeMusicFollowUp = Self.opensMusicMenuForFreeFollowUp(
-            windowActive: followUp.isActive(now: ProcessInfo.processInfo.systemUptime),
+            windowActive: followUp.isActive(now: ProcessInfo.processInfo.systemUptime) || withinFollowUpWindow,
             trackConfirmed: playingSong?.confirmedMetadata == true)
         if route == .model(.musicWish) || freeMusicFollowUp
             || ["а теперь музыку", "нет не эту", "нет другую", "нет давай "].contains(where: normalized.hasPrefix) {

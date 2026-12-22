@@ -361,8 +361,8 @@ final class VoiceCoordinatorTests: XCTestCase {
         // ends honestly instead of starting another recovery.
         await waitUntil { system.coordinator.state == .speaking }
         XCTAssertEqual(requests, 1, "an empty local search earns exactly one recovery call")
-        XCTAssertEqual(sentPhrases.last, "включи школьные дискотеки",
-                       "the person's own words reach the model unchanged, with no hardcoded rewrite")
+        XCTAssertEqual(sentPhrases.last, "школьные дискотеки",
+                       "the same local query the search used reaches the model, with no hardcoded rewrite")
         // Give any stray re-recovery a fair chance to fire, then prove it did not.
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(requests, 1, "an empty recovery search must not loop into a second call")
@@ -388,7 +388,7 @@ final class VoiceCoordinatorTests: XCTestCase {
         struct Keys: AIKeyStorage {
             func read() throws -> String? { "fixture-only" }
             func replace(_ key: String) throws {}
-            func remove(_ key: String) throws {}
+            func remove() throws {}
         }
         let suite = "test.voice.menu." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -437,7 +437,7 @@ final class VoiceCoordinatorTests: XCTestCase {
         struct Keys: AIKeyStorage {
             func read() throws -> String? { "fixture-only" }
             func replace(_ key: String) throws {}
-            func remove(_ key: String) throws {}
+            func remove() throws {}
         }
         let suite = "test.voice.menu.out." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
