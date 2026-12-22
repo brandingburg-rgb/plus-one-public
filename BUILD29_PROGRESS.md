@@ -91,3 +91,27 @@
 - `roster.artists(\.artists)` теперь передаётся в `buildReserve` как `guestArtists`.
 - Тесты: `testRecommenderSpreadsArtistsAcrossTheAutomaticTail`, `testRecommenderCountsGuestTasteInScoring`.
 - Осталось: семантическое расширение музыкальных запросов и ≥30 сценариев в `bench/scenarios.mjs`.
+  (Сценарии добавлены: `f01`–`f36`, 36 строк, коммит `4d9e3ea`.)
+
+## Первый публичный прогон ipad-ci (22.12.2026) — разбор и правки
+
+- Прогон `51032823246` (workflow_dispatch на `feature/v11.0.2-build29`) завершился `failure`.
+  Device Release build, упаковка и upload — ✓; упал шаг тестов симулятора (`exit 65`,
+  `totalTestCount: 0`), т.е. до запуска тестов.
+- **Корень падения (компиляция, не рантайм):** ровно две новых тест-фикстуры
+  `Keys` в `Tests/VoiceTests.swift:388` и `:437` объявляли `func remove(_ key: String)`,
+  а протокол `AIKeyStorage` требует `func remove()`. Исправлено совпадением сигнатур.
+- **Найден и исправлен реальный дефект P0-2** (не компиляция, а поведение):
+  `handleWakeSegment` закрывает окно follow-up (`followUp.cancel()`) ДО `processPhrase`,
+  поэтому `opensMusicMenuForFreeFollowUp(windowActive: followUp.isActive(...))` всегда видел
+  `false` — свободная правка «а теперь пожёстче» внутри окна не открывала музыкальное меню.
+  Правка: состояние окна фиксируется в момент приёма фразы (`acceptedInFollowUpWindow`),
+  сбрасывается в `beginWakeCandidate`/`start()` и расходуется один раз в начале `processPhrase`.
+  Решение остаётся структурным (окно + подтверждённый трек), без списка фраз/настроений.
+- **Правка assert в recovery-тесте:** recovery шлёт ту же локальную строку поиска
+  (`catalogQuery` без глагола = «школьные дискотеки»), а не полную фразу; assert приведён к факту.
+- Локальные гейты после правок: `node --test Tests/*.mjs` → 87/87; Tree-sitter Swift parse OK
+  для 7 файлов; `node bench/snapshot-check.mjs` → CLEAN (350 файлов, HEAD `5ab5a11`).
+- Публичная ветка обновлена `38da7c8..5ab5a11`, тег `ci/ipad-v11.0-build29` → прогон
+  `51047303183` (в процессе, публичный, бесплатный). Стадия B (приватный Дмитрий-IPA) всё ещё
+  заблокирована биллингом приватного репозитория (действие владельца).
