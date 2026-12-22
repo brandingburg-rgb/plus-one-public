@@ -300,6 +300,17 @@ struct MusicRecommender {
     /// and everything already queued or recently played, drops obvious
     /// karaoke/instrumental/cover titles, and steers away from the artists
     /// heard most recently. Returns nil when nothing acceptable is left.
+    ///
+    /// P0-3, a compact local recommendation pipeline over exactly the public
+    /// catalog rows +ONE already receives (no API, no server, no invented id):
+    ///   1. candidate generation/filter — non-music, block-list, dislikes, the
+    ///      current queue/recent and obvious version titles are removed;
+    ///   2. scoring — theme/kind, the person's own likes, the company's own
+    ///      tastes and a novelty term for a fresh artist;
+    ///   3. re-ranking — artists are spread out so a reserve never plays one
+    ///      artist back-to-back while a workable alternative exists, targeting
+    ///      4+ distinct artists per 10 automatic tracks.
+    /// Theme and exclusions are constraints, never traded away for a score.
     static func recommend(
         from candidates: [CatalogTrack],
         excluding excluded: Set<YandexTrackReference>,
@@ -308,6 +319,7 @@ struct MusicRecommender {
         limit: Int,
         queryArtist: String? = nil,
         dislikedIDs: Set<UInt64> = [],
+        guestArtists: Set<String> = [],
         blockedArtists blocked: Set<String> = MusicRecommender.defaultBlockedArtists
     ) -> [CatalogTrack] {
 
@@ -321,8 +333,19 @@ struct MusicRecommender {
         let blockedArtists = Set(recentArtists.prefix(2).map(normalize))
         let spoken = CatalogContent.spokenSeries(in: candidates)
         let excludedIDs = Set(excluded.map(\.trackID))
+        let likes = Set(favoriteArtists.map(normalize))
+        let guests = Set(guestArtists.map(normalize))
+        let recent = Set(recentArtists.map(normalize))
         var seenKeys = Set<UInt64>()
         var ranked: [(CatalogTrack, Int)] = []
+
+        // A row matches a preference when *any* of its credits does, so a
+        // co-credited track ("Гость, Баста") still honours a guest who likes one
+        // of its artists. Nothing is invented: only the catalog's own credits.
+        func credited(_ track: CatalogTrack, matches set: Set<String>) -> Bool {
+            if set.contains(normalize(track.artist)) { return true }
+            return track.creditedArtists.contains { set.contains(normalize($0)) }
+        }
 
         func accept(_ candidate: CatalogTrack, respectArtistGuard: Bool) -> Bool {
             guard let reference = candidate.reference,
@@ -339,8 +362,12 @@ struct MusicRecommender {
             // Only a genuinely accepted candidate is remembered, so the relaxed
             // second pass can still admit a skipped artist.
             seenKeys.insert(reference.trackID)
+            // Stage 2: a small, normalized score. Kind is the base; the person's
+            // own like and a guest's declared taste both lift an artist; nothing
+            // invents metadata.
             var score = candidate.automaticContent.kind == .music ? 8 : 0
-            if favoriteArtists.contains(artist) { score += 3 }
+            if credited(candidate, matches: likes) { score += 3 }
+            if credited(candidate, matches: guests) { score += 2 }
             ranked.append((candidate, score))
             return true
         }
@@ -353,20 +380,53 @@ struct MusicRecommender {
             for candidate in candidates { _ = accept(candidate, respectArtistGuard: false) }
         }
 
-        var remaining = ranked.sorted { $0.1 > $1.1 }.map(\.0)
-        if queryArtist != nil { return Array(remaining.prefix(limit)) }
+        // Deterministic order: higher score first; among equal scores a fresh
+        // artist (not one of the person's own likes and not just heard) ranks a
+        // little above a familiar one (the exploration term), then the original
+        // catalog order breaks ties so a result is reproducible.
         func primaryArtist(_ track: CatalogTrack) -> String {
             normalize(track.creditedArtists.first ?? track.artist)
         }
+        func isFresh(_ track: CatalogTrack) -> Bool {
+            !credited(track, matches: likes) && !credited(track, matches: recent)
+        }
+        var remaining = ranked.sorted {
+            if $0.1 != $1.1 { return $0.1 > $1.1 }
+            if isFresh($0.0) != isFresh($1.0) { return isFresh($0.0) }
+            return $0.0.trackID < $1.0.trackID
+        }.map(\.0)
+
+        // An explicit artist request is a manual choice: keep the catalog's own
+        // order without the diversity pass, so every track of that artist stays.
+        if queryArtist != nil { return Array(remaining.prefix(limit)) }
+
+        // Stage 3: re-rank by primary credited artist. Each round takes the
+        // artist seen least often so far, and among those the one used longest
+        // ago, never repeating the artist that just played while an alternative
+        // exists. With a large enough pool this yields 4+ distinct artists in 10.
         var selected: [CatalogTrack] = []
         var counts: [String: Int] = [:]
+        var lastUsed: [String: Int] = [:]
         var lastArtist = recentArtists.first.map(normalize)
         while !remaining.isEmpty && selected.count < limit {
-            let diversity = remaining.indices.filter { primaryArtist(remaining[$0]) != lastArtist }
-            let index = diversity.min { (counts[primaryArtist(remaining[$0])] ?? 0) < (counts[primaryArtist(remaining[$1])] ?? 0) }
-            let next = remaining.remove(at: index ?? 0)
+            let position = selected.count
+            let alternatives = remaining.indices.filter { primaryArtist(remaining[$0]) != lastArtist }
+            let indices = alternatives.isEmpty ? Array(remaining.indices) : alternatives
+            let index = indices.min { lhs, rhs in
+                let left = primaryArtist(remaining[lhs])
+                let right = primaryArtist(remaining[rhs])
+                if counts[left, default: 0] != counts[right, default: 0] {
+                    return counts[left, default: 0] < counts[right, default: 0]
+                }
+                if lastUsed[left, default: -1] != lastUsed[right, default: -1] {
+                    return lastUsed[left, default: -1] < lastUsed[right, default: -1]
+                }
+                return lhs < rhs
+            } ?? 0
+            let next = remaining.remove(at: index)
             let artist = primaryArtist(next)
             counts[artist, default: 0] += 1
+            lastUsed[artist] = position
             lastArtist = artist
             selected.append(next)
         }
@@ -5701,7 +5761,8 @@ struct ContentView: View, MusicCommandHandling {
             favoriteArtists: companyArtists,
             limit: target - autoReserve.count,
             queryArtist: queryArtist,
-            dislikedIDs: preferences.dislikedIDs
+            dislikedIDs: preferences.dislikedIDs,
+            guestArtists: roster.artists(\.artists)
         )
         let picked = Set(picks.map(\.trackID))
         let eligible = Set(allowed.map(\.trackID))

@@ -316,6 +316,59 @@ final class VoiceCoordinatorTests: XCTestCase {
         XCTAssertTrue(system.router.commands.isEmpty)
     }
 
+    /// P0-2 end-to-end: a free description that the catalog cannot resolve earns
+    /// exactly one recovery model call, the model's own search runs through the
+    /// same real catalog path, and an empty result never loops into a second
+    /// call. No phrase/genre list is involved — the phrase stays a normal local
+    /// `.playQuery` and only the empty outcome escalates once.
+    func testFreeDescriptionRecoversOnceThroughTheModelOnAnEmptySearch() async throws {
+        struct Keys: AIKeyStorage {
+            func read() throws -> String? { "fixture-only" }
+            func replace(_ key: String) throws {}
+            func remove() throws {}
+        }
+        let suite = "test.voice.recovery." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var requests = 0
+        var modelQueries: [String] = []
+        var sentPhrases: [String] = []
+        let settings = AISettings(keys: Keys(), defaults: defaults, transport: { request in
+            requests += 1
+            if let body = request.httpBody,
+               let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+               let messages = json["messages"] as? [[String: String]] {
+                sentPhrases.append(messages.last?["content"] ?? "")
+            }
+            // The recovery asks for its own query, which also finds nothing: the
+            // turn must still spend only this one call.
+            let outcome = #"{"kind":"playQuery","query":"дискотека 90-х"}"#
+            modelQueries.append(outcome)
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": outcome]]]])
+            return (data, try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                                                        httpVersion: nil, headerFields: nil)))
+        })
+        settings.model = "vendor/test"
+        settings.enabled = true
+        let system = makeSystem(phrases: ["включи школьные дискотеки"])
+        system.coordinator.attachAI(settings)
+        // Both the literal lookup and the recovery's own search find nothing.
+        system.router.resolution = .notFound
+        system.coordinator.start()
+        await waitUntil { system.coordinator.isCapturing }
+        system.speech.deliverFinal()
+        // The recovery model call runs, its search finds nothing, and the turn
+        // ends honestly instead of starting another recovery.
+        await waitUntil { system.coordinator.state == .speaking }
+        XCTAssertEqual(requests, 1, "an empty local search earns exactly one recovery call")
+        XCTAssertEqual(sentPhrases.last, "включи школьные дискотеки",
+                       "the person's own words reach the model unchanged, with no hardcoded rewrite")
+        // Give any stray re-recovery a fair chance to fire, then prove it did not.
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(requests, 1, "an empty recovery search must not loop into a second call")
+        system.synthesis.finishNow()
+    }
+
     func testSpokenTextAndStrictDoubleEncoding() throws {
         XCTAssertEqual(SpokenReply.clean(#"**BMW** «M3»\nстоит 2,5 млн. \"Lose Yourself\"!"#), "BMW M3 стоит 2,5 млн. Lose Yourself!")
         XCTAssertEqual(SpokenReply.clean("Один. Два. Три. Четыре.", brief: true), "Один. Два. Три.")
@@ -1081,7 +1134,10 @@ final class VoiceCoordinatorTests: XCTestCase {
         for (index, followUp) in ["А ещё один", "Почему?", "А что ты думаешь об этом", "Расскажи подробнее"].enumerated() {
             system.synthesis.finishNow()
             await waitUntil { system.coordinator.partyCapture == .followUp }
-            system.speech.emitWake("Мы вчера разговаривали", final: true)
+            // P0-2: inside the bounded post-answer window a substantial reply is
+            // now accepted without the name, so only *insubstantial* noise stays
+            // ignored. The window must still reject a lone filler word.
+            system.speech.emitWake("Эм", final: true)
             XCTAssertEqual(requests.count, index + 2)
             system.speech.emitWake(followUp, final: true)
             await waitUntil { system.coordinator.state == .speaking }

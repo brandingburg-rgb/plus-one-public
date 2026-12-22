@@ -286,6 +286,24 @@ final class AITests: XCTestCase {
         XCTAssertEqual(IntentRouter.route(""), .local(.unknown))
     }
 
+    /// P0-2: a free description of a kind of music ("включи школьные дискотеки",
+    /// "хиты 2000-х") must NOT go through a hardcoded phrase/genre/year list. It
+    /// starts as an ordinary local catalog search — a real title is still tried
+    /// on device first — and only an empty result earns one recovery model call.
+    func testFreeDescriptionStartsAsALocalSearchWithoutAnyHardcodedList() {
+        XCTAssertEqual(IntentRouter.route("включи школьные дискотеки"), .local(.playQuery("школьные дискотеки")))
+        XCTAssertEqual(IntentRouter.route("поставь цирковые песни"), .local(.playQuery("цирковые песни")))
+        // The predicate that marks a search worth a recovery attempt is purely
+        // structural (two or more words); it never names a genre or an artist.
+        XCTAssertTrue(IntentRouter.isDescriptivePlayQuery("школьные дискотеки"))
+        XCTAssertTrue(IntentRouter.isDescriptivePlayQuery("то что нравится аиде"))
+        XCTAssertFalse(IntentRouter.isDescriptivePlayQuery("eminem"))
+        // A wish that already looks like one still goes straight to the model.
+        for wish in ["включи что нибудь повеселее", "поставь музыку под настроение"] {
+            XCTAssertEqual(IntentRouter.route(wish), .model(.musicWish), "\(wish) stays a wish")
+        }
+    }
+
     // MARK: - Routing safety (§3.3)
 
     /// The Swift action allowlist must stay in lock-step with the shared

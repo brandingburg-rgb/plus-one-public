@@ -135,8 +135,8 @@ final class AIHost {
     /// The one entry point. It never throws: every failure becomes a fallback
     /// or a rejection so the caller always has a plan to act on — except a
     /// cancellation, which honestly returns no plan at all.
-    func handle(_ phrase: String, context: ConversationContext, allowed: Set<AIActionKind> = Set(AIActionKind.allCases)) async -> AIHostOutcome {
-        let route = IntentRouter.route(phrase)
+    func handle(_ phrase: String, context: ConversationContext, allowed: Set<AIActionKind> = Set(AIActionKind.allCases), forceModel: Bool = false) async -> AIHostOutcome {
+        let route = forceModel ? HostRoute.model(.musicWish) : IntentRouter.route(phrase)
         lastRoute = route.label
         switch route {
         case let .local(intent):

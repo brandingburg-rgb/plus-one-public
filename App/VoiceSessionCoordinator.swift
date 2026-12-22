@@ -450,6 +450,12 @@ final class VoiceSessionCoordinator: ObservableObject {
     private var earlyDucking: Task<Void, Never>?
     private var awaitingContinuation = false
     private var expectsShortReply = false
+    /// P0-2: the person's own words for a free descriptive play request that a
+    /// local catalog search could not resolve. It is spent on a single bounded
+    /// recovery model call and then cleared, so a phrase never loops back into
+    /// another recovery. Set only by the local `.playQuery` branch, never by a
+    /// search the model itself suggested.
+    private var localRecoveryPending: String?
     private var pendingCatalogChoice: (options: [CatalogTrack], deadline: Double, repeated: Bool)?
     private var conversationID = UUID()
     private var eventOrigin: Double?
@@ -860,6 +866,28 @@ final class VoiceSessionCoordinator: ObservableObject {
             ["что ", "как ", "почему ", "зачем ", "кто ", "когда "].contains(where: value.hasPrefix)
     }
 
+    /// A free continuation inside the bounded window that opens right after the
+    /// host finished speaking. The person must not have to repeat Плюсик, so any
+    /// substantial, meaningful reply is accepted — not only the templated
+    /// phrases above. Aggressively conservative: noise, a quoted third-party
+    /// command, a bare negation and single filler words are refused, and the
+    /// caller only reaches this while `followUp.isActive`.
+    static func acceptsFreeFollowUp(_ phrase: String, expectsShortReply: Bool = false) -> Bool {
+        let trimmed = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !VoiceIntentParser.containsQuotedCommand(in: phrase) else { return false }
+        let value = VoiceIntentParser.normalize(phrase)
+        guard !value.isEmpty else { return false }
+        if isAddressedFollowUp(phrase, expectsShortReply: expectsShortReply) { return true }
+        if LegacyMusicGain.requestsSystemVolume(phrase) { return true }
+        if VoiceIntentParser.parse(phrase) != .unknown { return true }
+        // A one-word reply is only meaningful when a short answer is expected.
+        let words = value.split(whereSeparator: \.isWhitespace)
+        if words.count < 2 { return false }
+        // A genuine request has at least one content word beyond filler.
+        let filler: Set<String> = ["ну", "э", "эм", "вот", "это", "как", "так", "и", "а", "да", "ок", "окей", "ладно"]
+        return words.contains { !filler.contains(String($0)) }
+    }
+
     private func watchFollowUp(owner: UUID) {
         wakeDeadline?.cancel()
         let delay = max(0, followUp.deadline - ProcessInfo.processInfo.systemUptime)
@@ -1037,12 +1065,16 @@ final class VoiceSessionCoordinator: ObservableObject {
             ["ответ ", "правильный ответ ", "вариант "].contains { VoiceIntentParser.normalize(text).hasPrefix($0) }
         let choiceReply = pendingCatalogChoice.map { now < $0.deadline && Self.isChoiceReply(text, options: $0.options) } ?? false
         let continuation = quizReply || choiceReply || Self.isAddressedFollowUp(text, expectsShortReply: expectsShortReply)
+        // P0-2: inside the bounded post-answer window the person should not have
+        // to repeat the name or use a templated phrase. A final, substantial,
+        // meaningful reply is accepted as a free continuation.
+        let freeContinuation = segment.final && Self.acceptsFreeFollowUp(text, expectsShortReply: expectsShortReply)
         if segment.final, addressed == nil, WakeWordGate.probableName(text) {
             if wakeCandidate != nil { rollbackCandidate("split-name-unconfirmed") }
             return
         }
         let eligible = addressed != nil || revisedLocal || (namedContinuation && (!segment.final || continuation)) ||
-            (followUpAllowed && continuation)
+            (followUpAllowed && (continuation || freeContinuation))
         guard eligible else {
             // A volatile hypothesis can omit the leading word on its next
             // revision. Wait for final confirmation or the bounded deadline.
@@ -1653,6 +1685,14 @@ final class VoiceSessionCoordinator: ObservableObject {
                 conversation.record(.person, text)
                 continueAfterAnswer = true
             }
+            // P0-2: a free description ("включи школьные дискотеки", "хиты
+            // 2000-х") still starts as an ordinary local catalog search. Only if
+            // that search finds nothing does it earn one recovery model call, so
+            // no phrase/genre/year list has to be hardcoded and a real title is
+            // still tried locally first.
+            if case let .playQuery(query) = intent, IntentRouter.isDescriptivePlayQuery(query) {
+                localRecoveryPending = query
+            }
             run(intent)
             return
         }
@@ -1706,8 +1746,21 @@ final class VoiceSessionCoordinator: ObservableObject {
             let outcome = await aiHost.handle(text, context: context, allowed: allowed)
             guard let self, self.sessionID == id, !Task.isCancelled else { return }
             defer { if self.cloudTurn == id { self.cloudTurn = nil } }
-            self.diagnostics.commandMs = self.commandStarted.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
-            switch outcome {
+            await self.handleModelOutcome(outcome, phrase: text, continuing: continuation, restore: context)
+        }
+    }
+
+    /// Runs one validated model outcome. Shared by the routed exchange and the
+    /// single recovery call an unresolvable free play request may spend, so both
+    /// paths execute identically and still cross every existing safety guard.
+    /// `restore` is the conversation as it stood before this turn, used to undo a
+    /// rejected reply exactly as the routed path always did.
+    private func handleModelOutcome(_ outcome: AIHostOutcome, phrase text: String,
+                                    continuing continuation: Bool,
+                                    restore: ConversationContext) async {
+        guard let id = sessionID else { return }
+        self.diagnostics.commandMs = self.commandStarted.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+        switch outcome {
             case let .model(response, plan, _):
                 self.health.responseFormat = response.format
                 self.diagnosticTimeline.record(.modelResponse, durationMs: response.latencyMilliseconds)
@@ -1723,7 +1776,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                     if !continuation && reply != SpokenReply.retry { self.lastSubject = String(text.prefix(140)) }
                     self.suppressHistory = true
                     if reply == SpokenReply.retry {
-                        self.conversation = context
+                        self.conversation = restore
                     } else {
                         self.conversation.record(.plusik, reply)
                     }
@@ -1798,7 +1851,6 @@ final class VoiceSessionCoordinator: ObservableObject {
                 self.speak("Уточни, пожалуйста, что ты хочешь.")
             case .cancelled: return
             case let .local(intent, _, _): self.run(intent)
-            }
         }
     }
 
@@ -1839,6 +1891,11 @@ final class VoiceSessionCoordinator: ObservableObject {
             router.resolveCatalog(query) { [weak self] result in
                 guard let self, id == self.sessionID, self.state == .thinking else { return }
                 self.commandTask?.cancel()
+                // The local search finished, so its recovery token is spent
+                // whether or not a track was found — it can never leak into a
+                // later, unrelated search.
+                let recovery = self.localRecoveryPending
+                self.localRecoveryPending = nil
                 if case let .resolved(track) = result {
                     self.play(track)
                 } else {
@@ -1854,13 +1911,56 @@ final class VoiceSessionCoordinator: ObservableObject {
                     case let .choices(options):
                         self.albumChoices = []
                         self.offerChoices(options)
-                    case .ambiguous: self.speak(VoiceLines.ambiguous)
+                    case .ambiguous:
+                        if !self.startLocalRecovery(query, pending: recovery) { self.speak(VoiceLines.ambiguous) }
                     case .failed: self.speak("Каталог недоступен. Попробуй ещё раз.")
-                    default: self.speak(VoiceLines.notFound)
+                    default:
+                        if !self.startLocalRecovery(query, pending: recovery) { self.speak(VoiceLines.notFound) }
                     }
                 }
             }
         }
+    }
+
+    /// P0-2: one bounded recovery exchange. The person's free description reached
+    /// a local search that found nothing, so it is retried once through the
+    /// semantic (model) path before +ONE admits it cannot help. `pending` is the
+    /// token captured when that search began; it is accepted only for the exact
+    /// same query, so a stale token can never power an unrelated recovery.
+    /// Returns false when no recovery is possible (no token, no host, budget
+    /// spent or the model not configured), so the caller keeps its honest local
+    /// message.
+    private func startLocalRecovery(_ query: String, pending: String?) -> Bool {
+        guard let pending, pending == query,
+              let aiHost, let settings = aiSettings, settings.configured,
+              let id = sessionID, modelRequests < 6,
+              ProcessInfo.processInfo.systemUptime < modelDeadline else { return false }
+        modelRequests += 1
+        cloudTurn = id
+        aiHost.allowsModel = true
+        diagnostics.parameters = "catalog-recovery"
+        diagnostics.intelligence = "character=\(settings.personality.character.rawValue) profanity=\(settings.personality.profanity.rawValue) initiative=\(settings.personality.initiative) primary=\(PlusikModelCatalog.title(settings.model)) reserve=\(settings.fallbackModel.isEmpty ? "—" : PlusikModelCatalog.title(settings.fallbackModel))"
+        conversation.currentTrack = router?.observePlayback().flatMap { $0.confirmedMetadata ? $0.song : nil }.map { "\($0.artist), \($0.title)" }
+        var promptContext = conversation
+        if let company = companyContext?() {
+            promptContext.companyNames = company.names
+            promptContext.guestDetails = company.guestDetails
+            promptContext.queuedArtists = company.queuedArtists
+            promptContext.likedArtists = company.likedArtists
+            promptContext.dislikedArtists = company.dislikedArtists
+            promptContext.gameActive = company.gameActive
+            if let override = company.overrideTrack { promptContext.currentTrack = override }
+        }
+        let context = promptContext
+        let allowed: Set<AIActionKind> = [.musicSelection, .playQuery,
+                                          .answer, .clarify, .noAction]
+        commandTask = Task { [weak self] in
+            let outcome = await aiHost.handle(query, context: context, allowed: allowed, forceModel: true)
+            guard let self, self.sessionID == id, !Task.isCancelled else { return }
+            defer { if self.cloudTurn == id { self.cloudTurn = nil } }
+            await self.handleModelOutcome(outcome, phrase: query, continuing: false, restore: context)
+        }
+        return true
     }
 
     private func play(_ track: CatalogTrack) {

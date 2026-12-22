@@ -773,6 +773,43 @@ final class SmartMusicFlowTests: XCTestCase {
         XCTAssertEqual(picks.first?.id, "9:7")
     }
 
+    /// P0-3 §3: the re-ranking stage must spread artists so a 10-track automatic
+    /// tail carries at least 4 distinct artists, and never plays the same artist
+    /// back-to-back while a workable alternative exists.
+    func testRecommenderSpreadsArtistsAcrossTheAutomaticTail() {
+        // Three tracks per artist, four artists: a 10-pick tail must mix them.
+        let artists = ["Artist A", "Artist B", "Artist C", "Artist D"]
+        var candidates: [CatalogTrack] = []
+        var id: UInt64 = 1
+        for artist in artists {
+            for song in 1...3 {
+                candidates.append(track(9, id, "\(artist) Song \(song)", artist))
+                id += 1
+            }
+        }
+        let picks = MusicRecommender.recommend(
+            from: candidates, excluding: [], recentArtists: [], favoriteArtists: [], limit: 10
+        )
+        XCTAssertEqual(picks.count, 10, "a large enough pool must fill the whole tail")
+        XCTAssertGreaterThanOrEqual(Set(picks.map(\.artist)).count, 4,
+                                    "at least 4 distinct artists in 10 automatic tracks")
+        for index in 1..<picks.count {
+            XCTAssertNotEqual(picks[index].artist, picks[index - 1].artist,
+                              "the same artist must not play back-to-back")
+        }
+    }
+
+    func testRecommenderCountsGuestTasteInScoring() {
+        var candidates = (1...4).map { track(9, UInt64($0), "Title \($0)", "Artist \($0)") }
+        candidates.reverse()  // catalog order alone would not surface Artist 3
+        let picks = MusicRecommender.recommend(
+            from: candidates, excluding: [], recentArtists: [],
+            favoriteArtists: [], limit: 1,
+            guestArtists: ["Artist 3"]
+        )
+        XCTAssertEqual(picks.first?.artist, "Artist 3")
+    }
+
     func testNormalizeCollapsesWhitespaceAndCase() {
         XCTAssertEqual(MusicRecommender.normalize("  Daft   PUNK "), "daft punk")
     }

@@ -139,6 +139,23 @@ enum IntentRouter {
         return wishMarkers.contains { text.contains($0) }
     }
 
+    /// A free-form play request that *describes* a kind of music ("включи
+    /// школьные дискотеки", "хиты 2000-х", "то, что нравится Аиде") cannot be
+    /// told from a concrete title by keyword alone without hardcoding phrase,
+    /// genre, year or name lists — and the task forbids exactly that. So the
+    /// router keeps NO such list: the request starts as a normal local catalog
+    /// search, and `MusicCommand` reports `notFound` when it is really a wish.
+    /// The coordinator then spends a single recovery model call. This predicate
+    /// only marks "this looks like a search worth a recovery attempt"; it never
+    /// invents a title, never hardcodes a category and never overrides an
+    /// explicit, unambiguous command.
+    static func isDescriptivePlayQuery(_ query: String) -> Bool {
+        let text = VoiceIntentParser.normalize(query)
+        // At least two words: a bare verb is already `.playMusic`, and a single
+        // token is more likely a real short title than a description.
+        return tokenCount(text) >= 2
+    }
+
     static func looksLikeConversation(_ query: String) -> Bool {
         let text = " " + VoiceIntentParser.normalize(query) + " "
         return conversationMarkers.contains { text.contains($0) }
