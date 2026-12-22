@@ -142,3 +142,16 @@
   `.build/validation/verify-1102-build29.json`; бинарник SHA-256 `F6615B7F49AD…7B36`.
 - Стадия A (публичный IPA, Apple TTS) — **DONE**. Стадия B (реальный Дмитрий) — **BLOCKED**
   биллингом приватного репозитория (действие владельца: GitHub → Billing & plans).
+
+## Стадия B — подготовка (22.12.2026)
+
+- Владелец выбрал снять биллинг-блокер. Пока он снимается, стадия B подготовлена:
+  приватная ветка `feature/v10.9.1-personal` (**14 коммитов впереди** прежней
+  `private/feature/v10.7-dmitri-local-tts`) **запушена** на remote `private`
+  (`* [new branch]`), поэтому файл `.github/workflows/ipad-local-voice.yml` и
+  `scripts/personal-build29.sh` доступны раннеру. Workflow реагирует на
+  `workflow_dispatch` и тег `ci/local-voice-*`; push ветки прогон НЕ запускает.
+- Следующий шаг (после подтверждения оплаты): пометить `ci/local-voice-build29` и
+  запушить тег на `private` → прогон соберёт arm64-Release с реальным Дмитрием,
+  скачать `plusone-local-voice-release`, упаковать приватный IPA и проверить
+  `verify-dmitri-ipa.mjs`.
