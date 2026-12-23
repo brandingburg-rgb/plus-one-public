@@ -377,7 +377,7 @@ final class EntertainmentTests: XCTestCase {
     func testHostCadenceNeverAccumulatesMissedMinutes() {
         // A long background gap is not banked: the remaining wait is measured
         // from the clock, never from how many moments were skipped.
-        let gap = 20 * 60
+        let gap: Double = 20 * 60
         XCTAssertEqual(HostCadence.remaining(activeSeconds: 600, lastSpokenAt: nil, gap: gap), 3000)
         XCTAssertEqual(HostCadence.remaining(activeSeconds: 3600, lastSpokenAt: nil, gap: gap), 0)
         XCTAssertEqual(HostCadence.remaining(activeSeconds: 3600, lastSpokenAt: 3600, gap: gap), gap)
