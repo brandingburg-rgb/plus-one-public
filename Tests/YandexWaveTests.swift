@@ -134,6 +134,9 @@ final class YandexWaveTests: XCTestCase {
             XCTAssertEqual(query?.contains("Отпетые"), false)
         }
         XCTAssertNil(EraWave.query(for: "поставь Баста Сансара"))
+        // A numeric tail is a title, not an era.
+        XCTAssertNil(EraWave.query(for: "поставь трек 90210"))
+        XCTAssertEqual(EraWave.query(for: "включи 90ые"), "музыка 90-х")
     }
 
     func testTheEraWaveOpensTheRealYandexSearch() {

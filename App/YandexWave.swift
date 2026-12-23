@@ -158,14 +158,23 @@ enum EraWave {
         return "музыка \(decade)"
     }
 
+    /// True when one token is exactly the decade ("90", "90-х" → "90 х") or the
+    /// decade plus a short, non-numeric suffix ("90ые", "2000х"). A longer or
+    /// numeric tail ("90210", "900") is a title, not an era, so it never maps.
+    private static func matchesDecade(_ token: Substring, _ digits: String) -> Bool {
+        guard token.hasPrefix(digits) else { return false }
+        let suffix = token.dropFirst(digits.count)
+        return suffix.count <= 2 && suffix.allSatisfy { !$0.isNumber }
+    }
+
     /// The decade name exactly as Yandex Music writes it ("90-х"), or `nil`.
     /// Punctuation is already stripped by the parser, so "90-е" arrives as the
     /// tokens "90" and "е"; a leading decade token is therefore enough.
     static func decadeName(in text: String) -> String? {
         for token in text.split(separator: " ") {
-            if token.hasPrefix("90") { return "90-х" }
-            if token.hasPrefix("80") { return "80-х" }
-            if token.hasPrefix("2000") { return "2000-х" }
+            if matchesDecade(token, "2000") { return "2000-х" }
+            if matchesDecade(token, "90") { return "90-х" }
+            if matchesDecade(token, "80") { return "80-х" }
         }
         if text.contains("девяност") { return "90-х" }
         if text.contains("восьмидесят") { return "80-х" }
