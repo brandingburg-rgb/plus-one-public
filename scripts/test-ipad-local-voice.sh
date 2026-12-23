@@ -82,8 +82,8 @@ xcodebuild -version | tee "$out/xcode-version.log"
 # Stamp the personal build with its own version so the owner can tell it apart on
 # the iPad, without touching the shared project file the public build uses.
 version=(
-    MARKETING_VERSION=11.0.3
-    CURRENT_PROJECT_VERSION=30
+    MARKETING_VERSION=11.0.4
+    CURRENT_PROJECT_VERSION=31
 )
 
 if [[ "$mode" == "release" ]]; then

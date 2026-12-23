@@ -39,6 +39,11 @@ enum VoiceIntent: Equatable {
     case playQuery(String)
     case finishConversation
     case repeatPrompt
+    /// Build 31 (P0): start a real Yandex wave. One source owns the next track;
+    /// the payload names which owner.
+    case wave(NextTrackOwner)
+    /// Return to +ONE's own local reserve/queue.
+    case leaveWave
     case unknown
 
     /// A short, stable label for diagnostics. It never contains the phrasing.
@@ -58,12 +63,15 @@ enum VoiceIntent: Equatable {
         case .playQuery: return "playQuery"
         case .finishConversation: return "finishConversation"
         case .repeatPrompt: return "repeatPrompt"
+        case .wave: return "wave"
+        case .leaveWave: return "leaveWave"
         case .unknown: return "unknown"
         }
     }
 
     var parameters: String {
         if case let .playQuery(query) = self { return query }
+        if case let .wave(owner) = self { return owner.rawValue }
         return "—"
     }
 }
@@ -120,7 +128,8 @@ enum VoiceIntentParser {
     static func isControlIntent(_ intent: VoiceIntent) -> Bool {
         switch intent {
         case .greeting, .playMusic, .pause, .resume, .next, .previous, .nowPlaying,
-             .like, .dislike, .openKaraoke, .backToMusic, .finishConversation, .repeatPrompt:
+             .like, .dislike, .openKaraoke, .backToMusic, .finishConversation, .repeatPrompt,
+             .wave, .leaveWave:
             return true
         case .playQuery, .unknown:
             return false
@@ -204,6 +213,22 @@ enum VoiceIntentParser {
         if hasAny(["мне нравится", "нравится эта песня", "лайкни", "поставь лайк",
                    "добавь в избранное"]) || text == "лайк" {
             return .like
+        }
+
+        // Build 31 (P0): real Yandex wave commands. They are recognised before
+        // the generic "put on a track" verb, otherwise "включи волну компании"
+        // would become a catalog search for the words "волну компании".
+        if hasAny(["вернись к локальной подборке", "вернись к подборке", "верни локальную подборку",
+                   "выйди из волны", "выключи волну", "останови волну", "хватит волны"]) {
+            return .leaveWave
+        }
+        if text.contains("волн") {
+            if text.contains("компан") { return .wave(.yandexCompany) }
+            if text.contains("мою волн") || text.contains("моя волн") ||
+                text.contains("моей волн") || text.contains("персональн") {
+                return .wave(.yandexPersonal)
+            }
+            return .wave(.yandexTrack)
         }
 
         // "Включи/поставь музыку" (no specific track) starts the music flow.
@@ -368,6 +393,10 @@ enum VoiceLines {
     static let disliked = "Исключил песню из автоподбора"
     static let karaoke = "Открываю караоке"
     static let backToMusic = "Возвращаюсь к музыке"
+    static let waveByTrack = "Включаю волну по этой песне"
+    static let wavePersonal = "Включаю мою волну"
+    static let waveCompany = "Включаю волну компании"
+    static let waveReturn = "Возвращаюсь к локальной подборке"
     static let ambiguous = "Нашёл несколько песен. Уточни название или исполнителя."
     static let notFound = "Не получилось найти песню"
     static let unknown = "Не понял команду. Повтори, пожалуйста."

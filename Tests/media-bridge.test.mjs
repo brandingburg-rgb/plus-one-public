@@ -268,7 +268,18 @@ test('bridge reports Media Session album when present and omits it otherwise', (
     assert.equal(run('inspect').album, null);
     delete media.metadata.album;
     assert.equal(run('inspect').album, null);
-    assert.equal(player('/home').run, undefined);
+});
+
+test('the probe installs on the full web player page, where Yandex can own the wave', () => {
+    // The embedded widget keeps its own shape.
+    assert.equal(player('/iframe/album/9/track/15').run('inspect').pageMode, 'iframe');
+    assert.equal(player('/iframe').run('inspect').pageMode, 'iframe');
+    // The full web player page is now observed read-only, and it is never
+    // mistaken for the widget: it can never be a widget start target.
+    const full = player('/album/9/track/15');
+    assert.equal(full.run('inspect').pageMode, 'page');
+    assert.equal(full.run('start-track', true).startStatus, 'wrong-widget');
+    assert.equal(player('/home').run('inspect').pageMode, 'page');
 });
 
 test('music recovery can distinguish the actual media position and pause from stale Media Session', () => {

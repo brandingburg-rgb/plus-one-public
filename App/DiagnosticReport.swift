@@ -11,6 +11,10 @@ struct DiagnosticTimeline {
         case modelRejected, localCommand, explicitClose, interrupted, musicRefill, musicLaunch
         case speaking, synthesisFinished, synthesisCancelled, synthesisFailed, gameAnswer, gameAdvance
         case modelEmpty, modelMalformed, modelBadSyntax, modelEncodedAction, modelTruncated, modelSchemaRejected, modelNetworkFailure
+        // Build 31 (P0): the real Yandex wave. Each step is distinguishable:
+        // a command, the first sound with position movement, and a confirmed
+        // source. No login, query string, raw phrase or audio is recorded.
+        case waveRequested, waveSeedConfirmed, waveTransition, waveSourceConfirmed, waveLocalLaunchBlocked, waveStopped
     }
 
     struct Event: Codable {
@@ -168,6 +172,30 @@ struct PlayerTrace: Encodable {
     let webState: Int
 }
 
+/// Build 31 (P0): one honest step of a real Yandex wave. It never contains a
+/// login, a URL with parameters, a raw phrase or audio — only the requested and
+/// confirmed source, a generation id, an anonymized seed relation, the
+/// initiator, the local-launch counter, a refusal reason and the time.
+struct WaveTrace: Encodable {
+    enum Event: String, Encodable {
+        case requested, seedConfirmed, transition, sourceConfirmed, localLaunchBlocked, stopped, stale
+    }
+    let event: Event
+    let requested: String
+    let confirmed: String
+    let generation: Int
+    /// Who entered the wave ("manual" | "voice" | "company" | "personal").
+    let startedBy: String
+    /// Who caused this row ("app" | "yandex" | "system").
+    let by: String
+    let evidence: String
+    let seedLabel: String
+    let sourceLabel: String
+    let localLaunches: Int
+    let reason: String?
+    let at: Double
+}
+
 struct VoiceHealth: Encodable {
     enum End: String, Encodable { case finalResult, streamEnded, noBuffers, cancelled, recognitionError, finalTimeout, routeChange, startupError }
     enum Input: String, Encodable { case builtIn, bluetooth, wired, other, absent }
@@ -231,6 +259,15 @@ struct DiagnosticReport: Encodable {
         var sessionTrace: [PlayerTrace]? = nil
         var sessionStarts: Int? = nil
         var sessionFailures: Int? = nil
+        /// Build 31 (P0): the real Yandex wave state and its bounded trace.
+        var waveOwner: String? = nil
+        var waveSource: String? = nil
+        var waveEvidence: String? = nil
+        var waveGeneration: Int? = nil
+        var waveSeed: String? = nil
+        var waveLocalLaunches: Int? = nil
+        var waveTransitions: Int? = nil
+        var waveTrace: [WaveTrace]? = nil
     }
 
     let schema = 1

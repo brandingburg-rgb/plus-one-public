@@ -1323,12 +1323,16 @@ struct MusicSnapshot: Decodable {
     var mediaVolume: Double? = nil
     var dispatchFailure: String? = nil
     var mediaSeconds: Double? = nil
+    var mediaDuration: Double? = nil
     var mediaPaused: Bool? = nil
     var mediaIdentity: Int? = nil
     var mediaReadyState: Int? = nil
     var mediaSeeking: Bool? = nil
     var mediaEnded: Bool? = nil
     var ducking: MediaDuckingReport? = nil
+    /// "iframe" for the embedded widget, "page" for the full web player. The
+    /// full page is the only shape in which a real Yandex-owned wave can run.
+    var pageMode: String? = nil
 
     var observedPosition: Double? {
         if mediaIdentity != nil, let mediaSeconds, mediaSeconds.isFinite { return mediaSeconds }
@@ -1357,16 +1361,24 @@ struct MusicSnapshot: Decodable {
         guard let track,
               !track.isEmpty,
               let artist,
-              !artist.isEmpty,
-              let p = matchingPosition,
-              p.duration < 864000 else {
+              !artist.isEmpty else {
+            return nil
+        }
+
+        // The embedded widget always publishes a Media Session position, so its
+        // duration is authoritative. The full web player page may confirm real
+        // metadata without calling setPositionState; there the live media
+        // element duration is the honest fallback, and it is only accepted when
+        // it is a plausible song length.
+        let duration = matchingPosition.map(\.duration) ?? mediaDuration
+        guard let duration, duration.isFinite, duration > 0, duration < 864000 else {
             return nil
         }
 
         return SongKey(
             title: track,
             artist: artist,
-            durationSeconds: Int(p.duration.rounded())
+            durationSeconds: Int(duration.rounded())
         )
     }
 }
@@ -1642,7 +1654,7 @@ final class OneMusicLoginTest:
     }
 
     func ducking(_ command: String, lease: Int) async -> MediaDuckingReport? {
-        guard isWidget else { return nil }
+        guard isMusicOrigin else { return nil }
         let token = generation
         if quizLease != nil && ["clear","end"].contains(command) { return nil }
         let argument = command == "begin" ? duckingSeed : String(lease)
@@ -1657,7 +1669,7 @@ final class OneMusicLoginTest:
     var preparePlaybackAudio: (() -> Void)?
 
     func voiceMediaCheckpoint(resumeFrom checkpoint: VoiceMediaCheckpoint? = nil) async -> VoiceMediaCheckpoint? {
-        guard isWidget, ready else { return nil }
+        guard isMusicOrigin, ready else { return nil }
         let token = generation
         var argument = "null"
         if let checkpoint, let media = checkpoint.media {
@@ -1885,6 +1897,27 @@ final class OneMusicLoginTest:
             )
     }
 
+    /// Any document served by the official Yandex Music host. Observation (the
+    /// read-only probe polling) is safe on all of them.
+    var isMusicOrigin: Bool {
+        guard let url = web.url else { return false }
+        return url.scheme == "https" && url.host == "music.yandex.ru"
+    }
+
+    /// The full web player page (`music.yandex.ru/…`, never `/iframe/…`). This
+    /// is the only shape in which Yandex Music itself can own the next track.
+    var isFullPage: Bool { isMusicOrigin && !isWidget }
+
+    /// The player can be controlled when it is the embedded widget, or the full
+    /// web player page that has already confirmed real metadata.
+    var isWebPlayer: Bool {
+        isWidget || (isFullPage && snapshot?.songKey != nil)
+    }
+
+    /// A transport affordance (Play/Pause/Next) is meaningful when the embedded
+    /// widget or the full web player page is open, even before metadata arrives.
+    var isPlaybackReady: Bool { isWidget || isFullPage }
+
     var isPlaying: Bool {
 
         playbackObservation == .playing
@@ -1892,7 +1925,7 @@ final class OneMusicLoginTest:
 
     var canSeek: Bool {
 
-        isWidget &&
+        isWebPlayer &&
         ready &&
         !busy &&
         snapshot?.songKey != nil &&
@@ -1949,10 +1982,16 @@ final class OneMusicLoginTest:
     private static let mediaProbe = #"""
     (() => {
 
-      if (
-        location.origin !== 'https://music.yandex.ru' ||
-        !/^\/iframe(?:\/|$)/.test(location.pathname)
-      ) return;
+      // The bridge installs on the official Yandex Music player in its two
+      // documented shapes only: the embedded widget page ("iframe") and the
+      // full web player page ("page"). The full page is what makes a real
+      // Yandex-owned wave possible — +ONE observes it and never injects its own
+      // next track there. A login or checkout page is never touched: the bridge
+      // never reads or writes a form field.
+      if (location.origin !== 'https://music.yandex.ru') return;
+
+      const embedded = /^\/iframe(?:\/|$)/.test(location.pathname);
+      const pageMode = embedded ? 'iframe' : 'page';
 
       if (window.__plusOneMediaProbe) return;
 
@@ -2401,6 +2440,7 @@ final class OneMusicLoginTest:
           artist: meta?.artist || null,
           album: meta?.album?.trim() || null,
           state: ms?.playbackState || null,
+          pageMode,
 
           actionHook,
           positionHook,
@@ -2420,6 +2460,7 @@ final class OneMusicLoginTest:
           mediaMuted: typeof currentMedia?.muted === "boolean" ? currentMedia.muted : null,
           mediaVolume: Number.isFinite(currentMedia?.volume) ? currentMedia.volume : null,
           mediaSeconds: Number.isFinite(currentMedia?.currentTime) ? currentMedia.currentTime : null,
+          mediaDuration: Number.isFinite(currentMedia?.duration) ? currentMedia.duration : null,
           mediaPaused: currentMedia?.paused ?? null,
           mediaIdentity: currentMedia ? activeMediaIDs.get(currentMedia) : null,
           mediaReadyState: currentMedia?.readyState ?? null,
@@ -2814,6 +2855,16 @@ final class OneMusicLoginTest:
         )
     }
 
+    /// Build 31 (P0): open the full web player page (never the per-track
+    /// widget). This is the only shape in which Yandex Music itself can own the
+    /// next track. The page is loaded as-is and observed read-only.
+    @discardableResult
+    func openFullPage(_ address: String) -> WKNavigation? {
+        leaveAttempt()
+        autoStartTrack = nil
+        return load(address, original: true)
+    }
+
     func openAlbum() {
         leaveAttempt()
 
@@ -2957,7 +3008,7 @@ final class OneMusicLoginTest:
             clock.freeze()
         }
 
-        guard isWidget,
+        guard isMusicOrigin,
               ready,
               !reading,
               !busy else {
@@ -2982,7 +3033,7 @@ final class OneMusicLoginTest:
                 return
             }
 
-            guard self.isWidget, !self.busy else {
+            guard self.isMusicOrigin, !self.busy else {
 
                 self.reading = false
                 return
@@ -3016,7 +3067,7 @@ final class OneMusicLoginTest:
                 self.reading = false
 
                 guard !self.busy,
-                      self.isWidget else {
+                      self.isMusicOrigin else {
                     return
                 }
 
@@ -3108,7 +3159,7 @@ final class OneMusicLoginTest:
         Цель: \(String(format: "%.2f", seconds)) сек.
         """
 
-        guard isWidget, ready, !busy else {
+        guard isWebPlayer, ready, !busy else {
 
             report += "\nПлеер пока не готов."
             return
@@ -3253,7 +3304,7 @@ final class OneMusicLoginTest:
         }
         #endif
 
-        guard isWidget, ready, !busy else {
+        guard isWebPlayer, ready, !busy else {
             return
         }
 
@@ -3342,7 +3393,7 @@ final class OneMusicLoginTest:
         ].contains(action),
         !busy,
         ready,
-        isWidget else {
+        isWebPlayer else {
             return false
         }
 
@@ -3499,7 +3550,7 @@ final class OneMusicLoginTest:
 
     func stateTest() {
 
-        guard isWidget else { return }
+        guard isMusicOrigin else { return }
 
         web.requestMediaPlaybackState {
 
@@ -3590,10 +3641,10 @@ final class OneMusicLoginTest:
 
         report = isWidget
             ? "Плеер открыт. Нажми Play."
-            : "После входа открой тестовый альбом."
+            : (isMusicOrigin ? "Открыта веб-страница Яндекс Музыки." : "После входа открой тестовый альбом.")
 
-        if isWidget { preparePlaybackAudio?() }
-        if isWidget, duckingLease != nil {
+        if isMusicOrigin { preparePlaybackAudio?() }
+        if isMusicOrigin, duckingLease != nil {
             web.evaluateJavaScript("window.__plusOneMediaProbe?.run('duck-begin', \(duckingSeed))", completionHandler: nil)
         }
         refreshSnapshot()
@@ -5324,6 +5375,12 @@ enum MusicCommand {
     case stopFlow
     case setFlowPreferences(liked: Bool)
     case flowStatus
+    // Build 31 (P0): the real Yandex wave. Exactly one source owns the next
+    // track in each mode; these commands switch that owner explicitly.
+    case waveByTrack
+    case wavePersonal
+    case waveCompany
+    case leaveWave
 }
 
 enum MusicCommandResult {
@@ -5515,6 +5572,16 @@ struct ContentView: View, MusicCommandHandling {
     @State private var queueInput = ""
     @State private var queueNavigation = QueueNavigation()
     @State private var knownCatalog = KnownMusicCatalog()
+
+    /// Build 31 (P0): the active real Yandex wave. When set, exactly one source
+    /// (Yandex Music) chooses the next track and every local selection path is
+    /// suspended. `nil` means the familiar local mode, which is never removed.
+    @State private var wave: WaveSession?
+    @State private var waveGeneration = 0
+    @State private var waveTrace: [WaveTrace] = []
+    /// Set for a few seconds after +ONE itself issues a wave transport command,
+    /// so a following transition is attributed to the app rather than to Yandex.
+    @State private var waveAppCommandAt: Double?
 
     @StateObject private var search = CatalogSearch()
     @State private var searchText = ""
@@ -5794,12 +5861,223 @@ struct ContentView: View, MusicCommandHandling {
         return picks.count
     }
 
+    // MARK: - Real Yandex wave (Build 31, P0)
+
+    private func diagnosticWaveKind(_ event: WaveTrace.Event) -> DiagnosticTimeline.Kind? {
+        switch event {
+        case .requested: return .waveRequested
+        case .seedConfirmed: return .waveSeedConfirmed
+        case .transition: return .waveTransition
+        case .sourceConfirmed: return .waveSourceConfirmed
+        case .localLaunchBlocked: return .waveLocalLaunchBlocked
+        case .stopped: return .waveStopped
+        case .stale: return nil
+        }
+    }
+
+    private func recordWave(_ event: WaveTrace.Event, by: String = "system",
+                            reason: String? = nil, confirmed: NextTrackOwner? = nil) {
+        guard let wave else { return }
+        if let kind = diagnosticWaveKind(event) { voice.diagnosticTimeline.record(kind) }
+        let row = WaveTrace(event: event, requested: wave.owner.rawValue,
+                            confirmed: (confirmed ?? wave.owner).rawValue,
+                            generation: wave.generation, startedBy: wave.initiator, by: by,
+                            evidence: wave.evidence.rawValue, seedLabel: wave.seedLabel,
+                            sourceLabel: wave.sourceLabel, localLaunches: wave.localLaunches,
+                            reason: reason, at: ProcessInfo.processInfo.systemUptime)
+        if waveTrace.count == 48 { waveTrace.removeFirst() }
+        waveTrace.append(row)
+    }
+
+    /// Start a real Yandex-owned wave. From here exactly one source chooses the
+    /// next track: every local selection path is cancelled and stays suspended.
+    private func enterYandexWave(_ owner: NextTrackOwner, initiator: String,
+                                 seed: CatalogTrack? = nil, seedLabel: String? = nil,
+                                 startURL: String? = nil, keepPage: Bool = false) {
+        guard owner.isYandex else { return }
+        waveGeneration += 1
+        flow.cancelPlayback()
+        cancelFlowSearch()
+        autoReserve.removeAll()
+        failedAutomaticTracks.removeAll()
+        activeMusicTheme = nil
+        trackSeed = nil
+        themeRefill = ThemeRefill()
+        queueNavigation.cancelPending()
+        flowReason = "yandex-wave"
+        stopReason = "none"
+        flowErrorCategory = "none"
+        launchIntent = nil
+        launchDeadline = nil
+        waveAppCommandAt = nil
+        let label = seedLabel
+            ?? seed.map { "\($0.artist) — \($0.title)" }
+            ?? currentSong.map { "\($0.artist) — \($0.title)" } ?? "—"
+        wave = WaveSession(owner: owner, generation: waveGeneration, initiator: initiator,
+                           seedLabel: label, startedAt: ProcessInfo.processInfo.systemUptime)
+        recordWave(.requested, by: initiator, reason: "enter")
+        if !keepPage {
+            let address = startURL
+                ?? seed.map { "https://music.yandex.ru/album/\($0.albumID)/track/\($0.trackID)" }
+                ?? "https://music.yandex.ru/"
+            test.openFullPage(address)
+        }
+        showsMusicPanel = false
+    }
+
+    /// Return to the familiar local mode. The local queue/search/refill is
+    /// re-armed only by the person's explicit command, never automatically.
+    private func leaveYandexWave(reason: String) {
+        guard let wave else { return }
+        recordWave(.stopped, by: "app", reason: reason)
+        self.wave = nil
+        waveAppCommandAt = nil
+        flow.reset()
+        flow.reopen()
+        flowReason = "wave-exit"
+        flowErrorCategory = "none"
+        stopReason = "none"
+    }
+
+    /// "Следующий"/"Пропусти" inside an active wave is a transport command on
+    /// the same owner — it never creates a new wave.
+    @discardableResult
+    private func advanceWave(previous: Bool = false) -> Bool {
+        guard let wave, wave.isYandex else { return false }
+        guard test.control(previous ? "previoustrack" : "nexttrack") else { return false }
+        waveAppCommandAt = ProcessInfo.processInfo.systemUptime
+        recordWave(.transition, by: "app", reason: previous ? "app-previous" : "app-next")
+        return true
+    }
+
+    /// Observe the page's own playback and advance the evidence chain. Called on
+    /// every snapshot and on a confirmed natural end.
+    private func observeWave(_ sample: MusicSnapshot?) {
+        guard var session = wave, session.isYandex, let sample, sample.songKey != nil else { return }
+        // Only the full page can carry a real Yandex wave; the embedded widget
+        // is never called a wave.
+        guard sample.pageMode == "page" || test.isFullPage else { return }
+        if session.confirmedTransitions >= 1, session.evidence != .sourceConfirmed,
+           sample.actions.contains("nexttrack") {
+            // The player itself can advance, and a real transition was already
+            // confirmed without any local launch: the recommendation source is
+            // now evidenced. This is the only step that names the source.
+            session.evidence = .sourceConfirmed
+            wave = session
+            recordWave(.sourceConfirmed, by: "yandex", reason: "own-next-handler")
+            return
+        }
+        if session.evidence == .requested,
+           let position = sample.observedPosition, position > 3,
+           sample.mediaIdentity != nil, sample.mediaPaused == false, sample.mediaEnded != true {
+            session.evidence = .firstSound
+            wave = session
+            recordWave(.seedConfirmed, by: "yandex", reason: "position-moving")
+        }
+    }
+
+    /// A natural end was confirmed while a Yandex wave is active. The web player
+    /// owns the next track: +ONE must not launch a local one. It only records
+    /// the transition; the fresh track confirms it by position + metadata.
+    private func noteWaveNaturalEnd() {
+        guard var session = wave, session.isYandex else { return }
+        let recentApp = waveAppCommandAt.map { ProcessInfo.processInfo.systemUptime - $0 < 15 } ?? false
+        session.confirmedTransitions += 1
+        if session.evidence != .sourceConfirmed { session.evidence = .transition }
+        wave = session
+        recordWave(.transition, by: recentApp ? "app" : "yandex",
+                   reason: recentApp ? "app-command-end" : "yandex-natural-end")
+    }
+
+    private func noteWaveLocalLaunchBlocked(_ reason: String) {
+        guard let session = wave, session.isYandex else { return }
+        recordWave(.localLaunchBlocked, by: "system", reason: reason)
+    }
+
+    /// Defensive: a real local launch happened while a Yandex wave is active.
+    /// This must never occur; if it does, the counter records it so the
+    /// regression is visible in diagnostics instead of being silent.
+    private func noteWaveLocalLaunch(_ track: YandexTrackReference) {
+        guard var session = wave, session.isYandex else { return }
+        session.localLaunches += 1
+        wave = session
+        recordWave(.localLaunchBlocked, by: "app", reason: "local-launch")
+    }
 
     private func startFlow() {
         requestFlowPlayback(.start, explicit: true)
     }
 
+    /// Enter the wave on the currently confirmed track. A stale search result or
+    /// a deferred order is never used here: only the confirmed current track, or
+    /// an honest refusal, is allowed.
+    private func enterWaveByCurrentTrack(initiator: String) -> Bool {
+        let song = currentSong
+        let reference = queueNavigation.current ?? test.confirmedWidgetTrack ?? test.preferenceTrack
+        guard song != nil || reference != nil else {
+            recoveryNotice = "«Волна по треку»: сначала должна звучать песня в Яндекс Музыке."
+            return false
+        }
+        recoveryNotice = nil
+        // If the confirmed seed is already playing on the full Yandex player, the
+        // page is kept exactly as it is, so "сначала звучит именно эта песня"
+        // holds and Yandex simply continues. Otherwise the seed track page opens.
+        let keepPage = test.isFullPage
+        enterYandexWave(.yandexTrack, initiator: initiator,
+                        seedLabel: song.map { "\($0.artist) — \($0.title)" },
+                        startURL: keepPage ? nil : reference?.shareLink,
+                        keepPage: keepPage)
+        return true
+    }
+
+    /// P0.1: the company wave. +ONE only chooses one starting song that fits the
+    /// active company; Yandex Music then continues. No model call is made and no
+    /// guest identity leaves the device — only a plain music query is searched.
+    private func startCompanyWave(initiator: String) {
+        let excluded = roster.artists(\.excluded)
+        let wish = roster.tasteOrder().first { !excluded.contains(MusicRecommender.normalize($0)) }
+        guard let artist = wish else {
+            // No filled wish: behave exactly like P0 (a personal wave).
+            enterYandexWave(.yandexPersonal, initiator: initiator, startURL: "https://music.yandex.ru/")
+            return
+        }
+        search.run(artist, origin: .automatic, onResults: { items in
+            let allowed = items.first { item in
+                guard let reference = item.reference else { return false }
+                return !excluded.contains(MusicRecommender.normalize(item.artist))
+                    && !self.preferences.isExcluded(reference, title: item.title, artist: item.artist)
+            }
+            if let pick = allowed {
+                self.enterYandexWave(.yandexCompany, initiator: initiator, seed: pick,
+                                     seedLabel: "\(pick.artist) — \(pick.title)")
+            } else {
+                self.enterYandexWave(.yandexPersonal, initiator: initiator,
+                                     startURL: "https://music.yandex.ru/")
+            }
+        }, onFailure: {
+            self.enterYandexWave(.yandexPersonal, initiator: initiator,
+                                 startURL: "https://music.yandex.ru/")
+        })
+    }
+
+    private var waveStatusLine: String {
+        guard let wave else { return "Локальный режим +ONE." }
+        return "\(wave.sourceLabel) · поколение \(wave.generation) · переходов \(wave.confirmedTransitions) · локальных запусков \(wave.localLaunches)"
+    }
+
     private func requestFlowPlayback(_ intent: SmartFlow.Intent, explicit: Bool) {
+        // Build 31 (P0): while a Yandex wave owns the next track, +ONE must not
+        // request its own playback. A person's explicit new start leaves the
+        // wave (a manual choice changes direction); only the automatic paths
+        // are silently refused.
+        if !WaveGate.allowsLocalSelection(wave) {
+            if explicit {
+                leaveYandexWave(reason: "manual-selection")
+            } else {
+                noteWaveLocalLaunchBlocked(intent.rawValue)
+                return
+            }
+        }
         if explicit {
             if !flow.canAttempt { failedAutomaticTracks.removeAll() }
             stopReason = "none"
@@ -5820,6 +6098,7 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func discoverReserve() {
+        guard WaveGate.allowsLocalSelection(wave) else { return }
         guard !queueNavigation.awaitingSeed, !preparingSelection else { return }
         if activeMusicTheme != nil {
             discoverThemeReserve()
@@ -5876,6 +6155,7 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func finishFlowIfReady() {
+        guard WaveGate.allowsLocalSelection(wave) else { return }
         pruneExcludedReserve()
         let manual = musicQueue.nextUp
         let intent = flow.intent
@@ -5899,6 +6179,7 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func refillIfNeeded() {
+        guard WaveGate.allowsLocalSelection(wave) else { return }
         pruneExcludedReserve()
         guard stopReason != "pause", stopReason != "stopped" else { return }
         // BUG-002: an explicitly chosen track must always start a wave, even when
@@ -5946,6 +6227,12 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     private func openQueueTrack(_ track: YandexTrackReference, previous: Bool = false, explicit: Bool = false) {
+        // Build 31 (P0): an explicit local choice changes direction, so it ends
+        // the Yandex wave first. An implicit (automatic) launch must never reach
+        // here while a wave owns the next track — if it does, the counter below
+        // records the regression instead of hiding it.
+        if explicit, wave != nil { leaveYandexWave(reason: "manual-selection") }
+        noteWaveLocalLaunch(track)
         if queueNavigation.pending == track && test.isOpeningTrack(track) {
             if explicit { queueNavigation.request(track, previous: false, explicit: true) }
             return
@@ -6054,7 +6341,7 @@ struct ContentView: View, MusicCommandHandling {
                 // Resume only continues the current track. It never starts a new
                 // automatic track and never re-arms a cancelled auto-start.
                 flow.cancelPlayback()
-                guard test.isWidget, test.ready, !test.busy else { return .unavailable }
+                guard test.isWebPlayer, test.ready, !test.busy else { return .unavailable }
                 if !flow.canAttempt { failedAutomaticTracks.removeAll() }
                 flow.reopen()
                 stopReason = "none"
@@ -6075,15 +6362,26 @@ struct ContentView: View, MusicCommandHandling {
                 return test.control("nexttrack") ? .accepted : .unavailable
             }
             #endif
+            // Build 31 (P0): inside an active Yandex wave "next" is a transport
+            // command on the same owner, never a new local selection. A refused
+            // dispatch keeps the wave instead of falling back to a local choice.
+            if WaveGate.nextKeepsWave(wave) {
+                advanceWave()
+                return .pending
+            }
             requestFlowPlayback(.advance, explicit: true)
             return .pending
         case .previous:
+            if WaveGate.nextKeepsWave(wave) {
+                advanceWave(previous: true)
+                return .pending
+            }
             flow.cancelPlayback()
             launchIntent = nil
             if let track = queueNavigation.previousTrack {
                 currentOrigin = .manual
                 openQueueTrack(track, previous: true)
-            } else if test.isWidget, test.ready, !test.busy, test.control("previoustrack") {
+            } else if test.isWebPlayer, test.ready, !test.busy, test.control("previoustrack") {
                 // nothing further: WebKit confirmed a real previous-track command
             } else {
                 return .unavailable
@@ -6102,6 +6400,12 @@ struct ContentView: View, MusicCommandHandling {
         case .status:
             return .status(track: confirmedStatusSong, playing: test.isPlaying, queue: musicQueue.tracks)
         case .startFlow:
+            // Build 31 (P0): when a real Yandex wave is running, "Play" resumes
+            // the web player instead of starting a local selection.
+            if WaveGate.nextKeepsWave(wave) {
+                if !test.isPlaying { test.togglePlayback(playing: true) }
+                return .pending
+            }
             if fromVoice, artistStartPending, let first = autoReserve.first, queueNavigation.pending == nil {
                 artistStartPending = false
                 flow.cancelPlayback()
@@ -6127,6 +6431,17 @@ struct ContentView: View, MusicCommandHandling {
             voice.endMusicAudio(reason: "music-stopped")
         case let .setFlowPreferences(liked):
             guard updateLike(liked) else { return .unavailable }
+        case .waveByTrack:
+            guard enterWaveByCurrentTrack(initiator: fromVoice ? "voice" : "manual") else {
+                return .unavailable
+            }
+        case .wavePersonal:
+            enterYandexWave(.yandexPersonal, initiator: fromVoice ? "voice" : "personal",
+                            startURL: "https://music.yandex.ru/")
+        case .waveCompany:
+            startCompanyWave(initiator: fromVoice ? "voice" : "company")
+        case .leaveWave:
+            leaveYandexWave(reason: fromVoice ? "voice-return" : "manual-return")
         case .flowStatus:
             return .flow(flowStatusSnapshot())
         }
@@ -6651,6 +6966,8 @@ struct ContentView: View, MusicCommandHandling {
             guard let song = before?.song else { return .failed }
             return preferences.preference(track: before?.reference, song: song, legacyLiked: false) == .disliked ? .confirmed : .failed
         case let .screen(tab): return screen == tab ? .confirmed : .pending
+        case .waveByTrack, .wavePersonal, .waveCompany: return .confirmed
+        case .leaveWave: return .confirmed
         default: return .unavailable
         }
     }
@@ -7878,13 +8195,19 @@ struct ContentView: View, MusicCommandHandling {
 
             .disabled(
                 (flow.intent == nil && queueNavigation.pending == nil) &&
-                test.failedWidgetStart == nil && test.attempt?.result != .cancelled && (!test.ready || !test.isWidget || test.busy)
+                test.failedWidgetStart == nil && test.attempt?.result != .cancelled && (!test.ready || !test.isPlaybackReady || test.busy)
             )
 
             if let message = flowStatusMessage {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            if let wave {
+                Text(wave.sourceLabel)
+                    .font(.caption2)
+                    .foregroundStyle(amber)
+                    .accessibilityIdentifier("wave.source")
             }
             if let recoveryNotice {
                 Text(recoveryNotice)
@@ -8082,6 +8405,33 @@ struct ContentView: View, MusicCommandHandling {
                     retryLyrics += 1
                 }
                 diagnosticExportSection
+                Section("Волна Яндекса") {
+                    Text(waveStatusLine)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Волна по текущей песне") {
+                        showsMusicPanel = false
+                        perform(.waveByTrack)
+                    }
+                    .accessibilityIdentifier("wave.byTrack")
+                    Button("Моя волна") {
+                        showsMusicPanel = false
+                        perform(.wavePersonal)
+                    }
+                    .accessibilityIdentifier("wave.personal")
+                    Button("Волна компании") {
+                        showsMusicPanel = false
+                        perform(.waveCompany)
+                    }
+                    .accessibilityIdentifier("wave.company")
+                    if wave != nil {
+                        Button("Вернуться к локальной подборке") {
+                            showsMusicPanel = false
+                            perform(.leaveWave)
+                        }
+                        .accessibilityIdentifier("wave.leave")
+                    }
+                }
                 Section("Голос Плюсика") {
                     NavigationLink("Интеллект Плюсика") { aiConfiguration }
                     NavigationLink("Характер Плюсика") { personalityConfiguration }
@@ -8444,7 +8794,12 @@ struct ContentView: View, MusicCommandHandling {
                             reserveCount: autoReserve.count, artistCount: playbackLog.recentArtists.count,
                             completedSongs: test.completedSongs, launchFailures: flow.launchFailures,
                             navigationPending: queueNavigation.pending != nil, sessionTrace: test.sessionTrace,
-                            sessionStarts: test.sessionStarts, sessionFailures: test.sessionFailures),
+                            sessionStarts: test.sessionStarts, sessionFailures: test.sessionFailures,
+                            waveOwner: wave?.owner.rawValue, waveSource: wave?.sourceLabel,
+                            waveEvidence: wave?.evidence.rawValue, waveGeneration: wave?.generation,
+                            waveSeed: wave?.seedLabel, waveLocalLaunches: wave?.localLaunches,
+                            waveTransitions: wave?.confirmedTransitions,
+                            waveTrace: waveTrace.isEmpty ? nil : waveTrace),
             router: .init(aiSettings.sessionUsage), completedGames: gamesFinished, wake: timeline.counters,
             session: timeline.session, events: timeline.events, evening: eveningReport)
     }
@@ -8861,7 +9216,10 @@ struct ContentView: View, MusicCommandHandling {
             if previous == .playing { gamesEnded += 1; voice.diagnosticTimeline.record(.gameEnded) }
             if previous == .playing, next == .finished { gamesFinished = min(100_000, gamesFinished + 1) }
         }
-        .onChange(of: test.snapshotSequence) { _, _ in observeMusicDucking() }
+        .onChange(of: test.snapshotSequence) { _, _ in
+            observeMusicDucking()
+            observeWave(test.snapshot)
+        }
         .onChange(of: test.attempt) { _, ticket in
             guard let ticket, ticket == test.attempt, !ticket.completed, let result = ticket.result else { return }
             let track = ticket.track
@@ -8929,8 +9287,15 @@ struct ContentView: View, MusicCommandHandling {
                 return
             }
             trackEnded = true
-            queueEndDecision = "natural-end"
-            requestFlowPlayback(.naturalEnd, explicit: false)
+            // Build 31 (P0): in a real Yandex wave the web player owns the next
+            // track. +ONE records the transition and must not request its own.
+            if WaveGate.shouldRequestLocalPlayback(onNaturalEnd: wave) {
+                queueEndDecision = "natural-end"
+                requestFlowPlayback(.naturalEnd, explicit: false)
+            } else {
+                queueEndDecision = "yandex-wave"
+                noteWaveNaturalEnd()
+            }
         }
     }
 

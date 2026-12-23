@@ -1912,6 +1912,16 @@ final class VoiceSessionCoordinator: ObservableObject {
         case .dislike: execute(.dislike, response: VoiceLines.disliked)
         case .openKaraoke: execute(.screen(.karaoke), response: VoiceLines.karaoke)
         case .backToMusic: execute(.screen(.music), response: VoiceLines.backToMusic)
+        case let .wave(owner):
+            switch owner {
+            case .yandexCompany:
+                execute(.waveCompany, response: VoiceLines.waveCompany, startsMusic: true)
+            case .yandexPersonal:
+                execute(.wavePersonal, response: VoiceLines.wavePersonal, startsMusic: true)
+            default:
+                execute(.waveByTrack, response: VoiceLines.waveByTrack, startsMusic: true)
+            }
+        case .leaveWave: execute(.leaveWave, response: VoiceLines.waveReturn)
         case let .playQuery(query):
             diagnostics.parameters = "catalog-query"
             diagnostics.commandOutcome = VoiceCommandOutcome.pending.rawValue
