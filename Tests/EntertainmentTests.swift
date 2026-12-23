@@ -386,6 +386,27 @@ final class EntertainmentTests: XCTestCase {
         XCTAssertTrue(HostCadence.due(activeSeconds: 0, lastSpokenAt: nil, firstDelay: 0, gap: gap))
     }
 
+    /// The TZ asks for the cadence to be checked with a virtual clock at
+    /// 59:59 / 60:00 / 80:00 / 110:00, then a deferred moment and a new evening.
+    func testHostCadenceOnAVirtualClock() {
+        // 20 minutes exactly, so the numbers are readable.
+        let gap = HostCadence.nextGap(roll: 0)
+        XCTAssertEqual(gap, 20 * 60, accuracy: 0.001)
+        // Before the hour: nothing.
+        XCTAssertFalse(HostCadence.due(activeSeconds: 59 * 60 + 59, lastSpokenAt: nil, gap: gap))
+        // The first suggestion is due exactly at one hour.
+        XCTAssertTrue(HostCadence.due(activeSeconds: 60 * 60, lastSpokenAt: nil, gap: gap))
+        // Spoken at 60:00, so the next is due at 80:00, not before.
+        XCTAssertFalse(HostCadence.due(activeSeconds: 79 * 60 + 59, lastSpokenAt: 3600, gap: gap))
+        XCTAssertTrue(HostCadence.due(activeSeconds: 80 * 60, lastSpokenAt: 3600, gap: gap))
+        // Spoken at 80:00 and again at 110:00 (a 30-minute gap): each is due on
+        // its own boundary, so a skipped moment never shifts the next one.
+        XCTAssertTrue(HostCadence.due(activeSeconds: 110 * 60, lastSpokenAt: 80 * 60, gap: 30 * 60))
+        XCTAssertFalse(HostCadence.due(activeSeconds: 109 * 60 + 59, lastSpokenAt: 80 * 60, gap: 30 * 60))
+        // A new evening resets the clock and the last-spoken mark.
+        XCTAssertFalse(HostCadence.due(activeSeconds: 0, lastSpokenAt: nil, gap: gap))
+    }
+
     func testHostEveningContextStaysBoundedAndClassifiesReplies() {
         var evening = EveningContext()
         for index in 0..<20 { evening.record(person: "фраза \(index)") }
