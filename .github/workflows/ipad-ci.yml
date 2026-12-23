@@ -15,21 +15,34 @@ concurrency:
 
 jobs:
   ipad:
-    # The arm64 `macos-15` pool is persistently congested again: four v11.0
-    # attempts were cancelled with "The job was not acquired by Runner of type
-    # hosted" (runner_id 0, zero steps each). The Intel image `macos-15-intel`
-    # ships the identical toolchain (Xcode 26.3 = 17C529, iPad (A16)/iOS 26.2
-    # simulator) and produces the same arm64 device build, so use it to route
-    # around the arm64 capacity shortage.
-    runs-on: macos-15-intel
+    # GitHub's hosted macOS capacity shortage (documented since Nov 2026,
+    # actions/runner#4833) cancels jobs after ~15 minutes with "The job was not
+    # acquired by Runner of type hosted" (runner_id 0, zero steps) on every
+    # macOS label: arm64 `macos-15`, `macos-26` and the Intel pools. Nothing in
+    # this workflow causes it and no label is a certain fix, so the label is
+    # just one of the pools; `macos-26-intel` was chosen after three
+    # acquisitions in a row failed on `macos-15-intel`. The toolchain is no
+    # longer pinned to a fixed Xcode path, so the same workflow runs on either
+    # Intel image; the newest installed Xcode is selected below.
+    runs-on: macos-26-intel
     # Run 49303599587 hit 45 minutes during the device build after a cold boot.
     timeout-minutes: 75
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Select an installed Xcode
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          if [ -d /Applications/Xcode_26.3.app ]; then
+            chosen=/Applications/Xcode_26.3.app
+          else
+            chosen="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          fi
+          echo "DEVELOPER_DIR=$chosen/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using $chosen" | tee artifacts/xcode-selected.log
+          "$chosen/Contents/Developer/usr/bin/xcodebuild" -version | tee -a artifacts/xcode-selected.log
       - name: Build and test on an available iPad
         run: bash scripts/test-ipad.sh
       - name: Build the unsigned release for a physical iPad

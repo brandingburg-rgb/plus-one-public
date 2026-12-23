@@ -46,10 +46,14 @@ concurrency:
 
 jobs:
   local-voice:
-    runs-on: macos-15-intel
+    # GitHub's hosted macOS capacity shortage (actions/runner#4833) cancels jobs
+    # after ~15 minutes with "The job was not acquired by Runner of type hosted"
+    # on every macOS label. The label is therefore just one pool; `macos-26-intel`
+    # is used after three acquisitions failed on `macos-15-intel`. The toolchain
+    # is not pinned to a fixed Xcode path, so either Intel image works.
+    runs-on: macos-26-intel
     timeout-minutes: 75
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       SHERPA_ZIP_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v1.13.6-ios-static.xcframework.zip
       SHERPA_ZIP_SHA256: 0b8c880357e653af18c5f9c6e8b3c045e85b98403c00ff25692a1261d31aa332
       # The sherpa-onnx static framework says `SHERPA_ONNXRUNTIME_VERSION=1.27.1`
@@ -63,6 +67,17 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Select an installed Xcode
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_26.3.app ]; then
+            chosen=/Applications/Xcode_26.3.app
+          else
+            chosen="$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          fi
+          echo "DEVELOPER_DIR=$chosen/Contents/Developer" >> "$GITHUB_ENV"
+          echo "Using $chosen"
+          "$chosen/Contents/Developer/usr/bin/xcodebuild" -version
       - name: Fetch and verify the sherpa-onnx iOS runtime
         run: |
           curl -fsSL "$SHERPA_ZIP_URL" -o sherpa.zip
