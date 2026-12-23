@@ -93,7 +93,7 @@ enum IntentRouter {
         switch intent {
         case .playMusic, .pause, .resume, .next, .previous, .like, .dislike,
              .openKaraoke, .backToMusic, .nowPlaying, .greeting,
-             .finishConversation, .repeatPrompt, .wave, .leaveWave:
+             .finishConversation, .repeatPrompt, .wave, .waveEra, .leaveWave:
             // A phrase that mixes several distinct commands is ambiguous.
             if distinctControlCount(text) > 1 { return .model(.unclearIntent) }
             return .local(intent)

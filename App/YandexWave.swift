@@ -22,6 +22,9 @@ enum NextTrackOwner: String, Codable, CaseIterable {
     case yandexPersonal
     /// The company wave (P0.1): +ONE only chooses the seed, Yandex continues.
     case yandexCompany
+    /// P1: an era wave. The person asks for a decade ("музыка 90-х") and Yandex
+    /// Music's own era station continues. It is never a fixed band discography.
+    case yandexEra
 
     var isYandex: Bool { self != .local }
 
@@ -33,6 +36,7 @@ enum NextTrackOwner: String, Codable, CaseIterable {
         case .yandexTrack: return "Яндекс Музыка · волна по треку"
         case .yandexPersonal: return "Яндекс Музыка · моя волна"
         case .yandexCompany: return "Яндекс Музыка · волна компании"
+        case .yandexEra: return "Яндекс Музыка · волна по эпохе"
         }
     }
 }
@@ -130,5 +134,131 @@ enum CompanyWavePlan {
     /// the opening seed is always the first guest's first real taste.
     static func shouldRotate(completedSongs: Int) -> Bool {
         completedSongs > 0 && completedSongs % songsPerSeed == 0
+    }
+}
+
+// MARK: - Era wave (Build 31, P1)
+//
+// "Поставь музыку 90-х" must open Yandex Music's own era station, never a
+// fixed discography of one band (Hi-Fi, "Отпетые мошенники" and the like). The
+// helper only turns the person's words into a plain music query — it never
+// names an artist — so the direction stays Yandex's. Kept pure so the mapping
+// is covered without a live page.
+
+/// The pure mapping from a spoken era request to a plain Yandex Music query.
+enum EraWave {
+    /// A plain query for the person's era request, or `nil` when the words do
+    /// not name an era (then the request is handled as an ordinary search).
+    /// A qualifier the person added ("танцевальное") is kept, so the query stays
+    /// close to what they said while always naming the era.
+    static func query(for spoken: String) -> String? {
+        let text = spoken.lowercased()
+        guard let decade = decadeName(in: text) else { return nil }
+        if let mood = moodAdjective(in: text) { return "\(mood) музыка \(decade)" }
+        return "музыка \(decade)"
+    }
+
+    /// The decade name exactly as Yandex Music writes it ("90-х"), or `nil`.
+    /// Punctuation is already stripped by the parser, so "90-е" arrives as the
+    /// tokens "90" and "е"; a leading decade token is therefore enough.
+    static func decadeName(in text: String) -> String? {
+        for token in text.split(separator: " ") {
+            if token.hasPrefix("90") { return "90-х" }
+            if token.hasPrefix("80") { return "80-х" }
+            if token.hasPrefix("2000") { return "2000-х" }
+        }
+        if text.contains("девяност") { return "90-х" }
+        if text.contains("восьмидесят") { return "80-х" }
+        if text.contains("двухтысячн") || text.contains("нулевых") { return "2000-х" }
+        return nil
+    }
+
+    /// A neutral, gender-matched adjective for a mood the person named, or
+    /// `nil`. Only a small fixed set is mapped; nothing is invented.
+    static func moodAdjective(in text: String) -> String? {
+        let table: [(String, String)] = [
+            ("танцевальн", "танцевальная"),
+            ("спокойн", "спокойная"),
+            ("весёл", "весёлая"),
+            ("весел", "весёлая"),
+            ("грустн", "грустная"),
+            ("романтичн", "романтичная"),
+            ("быстр", "быстрая"),
+        ]
+        return table.first { text.contains($0.0) }?.1
+    }
+
+    /// The full-page address that opens the era station. Built through the same
+    /// music.yandex.ru search URL the app already trusts, so no new host or
+    /// parameter is introduced.
+    static func searchURL(for spoken: String) -> String? {
+        guard let query = query(for: spoken) else { return nil }
+        return YandexTrackReference.searchURL(query)?.absoluteString
+    }
+}
+
+// MARK: - One deferred manual order (Build 31, P1)
+//
+// Inside an active Yandex wave the person may put a single track "to play next"
+// ("Играть следующим"). It never interrupts the current song: it starts once on
+// the next natural end or explicit skip and then hands the music back to the
+// wave it came from. A second order replaces the first, and "Включить сейчас"
+// cancels it. B never becomes a new base for the music. The rules are pure so
+// they are covered without a live player.
+
+/// A single deferred manual order and the wave it must return to.
+struct DeferredOrder: Equatable {
+    var track: YandexTrackReference
+    var title: String
+    var artist: String
+    /// The wave the music returns to once the order has played. Captured when
+    /// the order is placed, so replacing B never changes the direction.
+    var returnOwner: NextTrackOwner
+    var returnSeedLabel: String
+    /// The full-page address that restores the original wave. Kept only for the
+    /// in-app return and never written to diagnostics.
+    var returnURL: String
+    /// How many times the order has started. It is a single interruption, so it
+    /// must never exceed one.
+    var launches = 0
+    /// True while the order plays and the original wave is still owed. It stops
+    /// a second natural end from relaunching the same order.
+    var awaitingReturn = false
+
+    var isSpent: Bool { launches >= 1 }
+}
+
+/// The pure rules of the one deferred order.
+enum DeferredOrderPlan {
+    /// Puts `next` in place. A second order replaces the first but keeps the
+    /// original return target, so B can never become the new direction.
+    static func place(_ current: DeferredOrder?, with next: DeferredOrder) -> DeferredOrder {
+        DeferredOrder(track: next.track, title: next.title, artist: next.artist,
+                      returnOwner: current?.returnOwner ?? next.returnOwner,
+                      returnSeedLabel: current?.returnSeedLabel ?? next.returnSeedLabel,
+                      returnURL: current?.returnURL ?? next.returnURL)
+    }
+
+    /// May the order start right now? A pause, a lost network or active speech
+    /// ducking all leave it waiting — it is never started into a dead player.
+    /// A spent or already-playing order never starts twice.
+    static func canStart(_ order: DeferredOrder?, paused: Bool, networkDown: Bool,
+                         ducked: Bool) -> Bool {
+        guard let order, !order.isSpent, !order.awaitingReturn else { return false }
+        return !paused && !networkDown && !ducked
+    }
+
+    /// The order has started: record it and mark the wave as owed a return.
+    static func started(_ order: DeferredOrder) -> DeferredOrder {
+        var order = order
+        order.launches += 1
+        order.awaitingReturn = true
+        return order
+    }
+
+    /// Is there a return to make — an order that played and still owes the
+    /// original wave? Only then is the wave re-entered.
+    static func needsReturn(_ order: DeferredOrder?) -> Bool {
+        order?.awaitingReturn ?? false
     }
 }

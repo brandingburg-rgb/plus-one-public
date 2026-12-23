@@ -5380,7 +5380,11 @@ enum MusicCommand {
     case waveByTrack
     case wavePersonal
     case waveCompany
+    /// P1: an era wave ("музыка 90-х"). The argument is the person's own words.
+    case waveEra(String)
     case leaveWave
+    /// P1: one deferred manual order — "Играть следующим".
+    case enqueueNext(CatalogTrack)
 }
 
 enum MusicCommandResult {
@@ -5587,6 +5591,14 @@ struct ContentView: View, MusicCommandHandling {
     /// Set for a few seconds after +ONE itself issues a wave transport command,
     /// so a following transition is attributed to the app rather than to Yandex.
     @State private var waveAppCommandAt: Double?
+    /// P1: the single deferred manual order ("Играть следующим"). While set it
+    /// neither interrupts the current song nor changes the wave's direction; it
+    /// starts once on the next natural end or skip, then the wave is restored.
+    @State private var deferredOrder: DeferredOrder?
+    /// P1: the full-page address the active wave was started on, so a deferred
+    /// order can restore exactly that wave afterwards. Internal only — never
+    /// logged (diagnostics keep only the anonymized seed label).
+    @State private var waveStartURL = "https://music.yandex.ru/"
     /// P0.1: the ordered guest tastes backing the company wave, and how many
     /// songs have naturally completed since it started. The wave rotates its
     /// seed after every two completions. Both are plain strings; no guest
@@ -5882,6 +5894,9 @@ struct ContentView: View, MusicCommandHandling {
         case .sourceConfirmed: return .waveSourceConfirmed
         case .localLaunchBlocked: return .waveLocalLaunchBlocked
         case .stopped: return .waveStopped
+        case .deferredPlaced: return .waveDeferredPlaced
+        case .deferredStarted: return .waveDeferredStarted
+        case .deferredReturned: return .waveDeferredReturned
         case .stale: return nil
         }
     }
@@ -5906,6 +5921,8 @@ struct ContentView: View, MusicCommandHandling {
                                  seed: CatalogTrack? = nil, seedLabel: String? = nil,
                                  startURL: String? = nil, keepPage: Bool = false) {
         guard owner.isYandex else { return }
+        // A new wave is a new direction, so any deferred order is dropped.
+        cancelDeferredOrder()
         waveGeneration += 1
         if owner != .yandexCompany {
             companyWaveTastes = []
@@ -5931,10 +5948,13 @@ struct ContentView: View, MusicCommandHandling {
         wave = WaveSession(owner: owner, generation: waveGeneration, initiator: initiator,
                            seedLabel: label, startedAt: ProcessInfo.processInfo.systemUptime)
         recordWave(.requested, by: initiator, reason: "enter")
+        // The effective seed address is remembered even when the page is kept,
+        // so a deferred order can restore this exact wave afterwards.
+        let address = startURL
+            ?? seed.map { "https://music.yandex.ru/album/\($0.albumID)/track/\($0.trackID)" }
+            ?? "https://music.yandex.ru/"
+        waveStartURL = address
         if !keepPage {
-            let address = startURL
-                ?? seed.map { "https://music.yandex.ru/album/\($0.albumID)/track/\($0.trackID)" }
-                ?? "https://music.yandex.ru/"
             test.openFullPage(address)
         }
         showsMusicPanel = false
@@ -5957,10 +5977,12 @@ struct ContentView: View, MusicCommandHandling {
     }
 
     /// "Следующий"/"Пропусти" inside an active wave is a transport command on
-    /// the same owner — it never creates a new wave.
+    /// the same owner — it never creates a new wave. P1: if a deferred order is
+    /// waiting, an explicit skip starts it instead of moving the wave on.
     @discardableResult
     private func advanceWave(previous: Bool = false) -> Bool {
         guard let wave, wave.isYandex else { return false }
+        if !previous, launchDeferredOrderIfPossible() { return true }
         guard test.control(previous ? "previoustrack" : "nexttrack") else { return false }
         waveAppCommandAt = ProcessInfo.processInfo.systemUptime
         recordWave(.transition, by: "app", reason: previous ? "app-previous" : "app-next")
@@ -6047,7 +6069,7 @@ struct ContentView: View, MusicCommandHandling {
         let keepPage = test.isFullPage
         enterYandexWave(.yandexTrack, initiator: initiator,
                         seedLabel: song.map { "\($0.artist) — \($0.title)" },
-                        startURL: keepPage ? nil : reference?.shareLink,
+                        startURL: reference?.shareLink,
                         keepPage: keepPage)
         return true
     }
@@ -6106,6 +6128,86 @@ struct ContentView: View, MusicCommandHandling {
         guard let index = CompanyWavePlan.seedIndex(completedSongs: companyWaveCompletions,
                                                     tasteCount: companyWaveTastes.count) else { return }
         seedCompanyWave(index: index, initiator: "company-rotation")
+    }
+
+    // MARK: - P1 era wave ("музыка 90-х")
+
+    /// The era wave. The person's own words are turned into a plain Yandex Music
+    /// query by `EraWave` (never a fixed band) and the real full player opens the
+    /// era station. `false` means the words named no era, so the caller lets the
+    /// ordinary search handle them.
+    @discardableResult
+    private func startEraWave(spoken: String, initiator: String) -> Bool {
+        guard let url = EraWave.searchURL(for: spoken) else { return false }
+        cancelDeferredOrder()
+        enterYandexWave(.yandexEra, initiator: initiator, seedLabel: EraWave.query(for: spoken),
+                        startURL: url)
+        return true
+    }
+
+    // MARK: - P1 one deferred manual order ("Играть следующим")
+
+    /// Puts the single deferred order. Inside an active Yandex wave it is held
+    /// and only starts on the next natural end or explicit skip; outside a wave
+    /// it is simply inserted at the front of the local +ONE queue.
+    private func placeDeferredOrder(_ item: CatalogTrack) {
+        guard let track = item.reference else { return }
+        setQueueMetadata(track, title: item.title, artist: item.artist)
+        guard let wave, wave.isYandex else {
+            editQueue { $0.prepend(track) }
+            recoveryNotice = "«Играть следующим»: \(item.artist) — \(item.title)."
+            return
+        }
+        let order = DeferredOrder(track: track, title: item.title, artist: item.artist,
+                                  returnOwner: wave.owner, returnSeedLabel: wave.seedLabel,
+                                  returnURL: waveStartURL)
+        deferredOrder = DeferredOrderPlan.place(deferredOrder, with: order)
+        recordWave(.deferredPlaced, by: "manual", reason: "play-next")
+        recoveryNotice = "«Играть следующим»: \(item.artist) — \(item.title). Песня заиграет после текущей и не прервёт её."
+    }
+
+    private func cancelDeferredOrder() {
+        deferredOrder = nil
+    }
+
+    /// May the order start right now? A pause, a lost network or active speech
+    /// ducking all leave it waiting — it is never started into a dead player.
+    private func deferredCanStart() -> Bool {
+        DeferredOrderPlan.canStart(deferredOrder,
+                                   paused: stopReason == "pause" || (test.snapshot?.mediaPaused ?? false),
+                                   networkDown: isNetworkDown,
+                                   ducked: duckingTurn != nil)
+    }
+
+    private var isNetworkDown: Bool {
+        if case .failed(.network) = search.state { return true }
+        return false
+    }
+
+    /// The person's order is an explicit direction change for exactly one song:
+    /// it leaves the wave for the order, remembers the wave, and restores it
+    /// afterwards. Returns `true` when the order really started.
+    @discardableResult
+    private func launchDeferredOrderIfPossible() -> Bool {
+        guard let order = deferredOrder, deferredCanStart() else { return false }
+        recordWave(.deferredStarted, by: "app", reason: "deferred-order")
+        deferredOrder = DeferredOrderPlan.started(order)
+        currentOrigin = .manual
+        manualPlayCount += 1
+        trackEnded = false
+        openQueueTrack(order.track, explicit: true)
+        return true
+    }
+
+    /// After the order has played (or was skipped), hand the music back to the
+    /// wave it came from. B never becomes a new base for the music.
+    private func returnToWaveAfterDeferred() {
+        guard let order = deferredOrder, DeferredOrderPlan.needsReturn(order) else { return }
+        deferredOrder = nil
+        enterYandexWave(order.returnOwner, initiator: "deferred-return",
+                        seedLabel: order.returnSeedLabel,
+                        startURL: order.returnURL)
+        recordWave(.deferredReturned, by: "app", reason: "deferred-return")
     }
 
     private var waveStatusLine: String {
@@ -6351,6 +6453,9 @@ struct ContentView: View, MusicCommandHandling {
             return .searching
         case let .play(item):
             guard let track = item.reference else { return .unavailable }
+            // P1: "Включить сейчас" cancels any deferred order — the person has
+            // made a new immediate choice.
+            cancelDeferredOrder()
             spokenCatalogRows = [item]
             setQueueMetadata(track, title: item.title, artist: item.artist)
             MusicPreferences.shared.remember(track, title: item.title, artist: item.artist)
@@ -6488,8 +6593,15 @@ struct ContentView: View, MusicCommandHandling {
                             startURL: "https://music.yandex.ru/")
         case .waveCompany:
             startCompanyWave(initiator: fromVoice ? "voice" : "company")
+        case let .waveEra(spoken):
+            guard startEraWave(spoken: spoken, initiator: fromVoice ? "voice" : "manual") else {
+                return .unavailable
+            }
         case .leaveWave:
+            cancelDeferredOrder()
             leaveYandexWave(reason: fromVoice ? "voice-return" : "manual-return")
+        case let .enqueueNext(item):
+            placeDeferredOrder(item)
         case .flowStatus:
             return .flow(flowStatusSnapshot())
         }
@@ -7014,8 +7126,9 @@ struct ContentView: View, MusicCommandHandling {
             guard let song = before?.song else { return .failed }
             return preferences.preference(track: before?.reference, song: song, legacyLiked: false) == .disliked ? .confirmed : .failed
         case let .screen(tab): return screen == tab ? .confirmed : .pending
-        case .waveByTrack, .wavePersonal, .waveCompany: return .confirmed
+        case .waveByTrack, .wavePersonal, .waveCompany, .waveEra: return .confirmed
         case .leaveWave: return .confirmed
+        case .enqueueNext: return .confirmed
         default: return .unavailable
         }
     }
@@ -7285,6 +7398,13 @@ struct ContentView: View, MusicCommandHandling {
         perform(.enqueue(item))
     }
 
+    /// P1: "Играть следующим". In a wave it places the single deferred order; in
+    /// local mode it goes to the front of the +ONE queue.
+    private func playNextCatalogTrack(_ item: CatalogTrack) {
+        clearSearchField()
+        perform(.enqueueNext(item))
+    }
+
     private func clearSearchField() {
         searchFocused = false
         searchDebounce?.cancel()
@@ -7429,8 +7549,11 @@ struct ContentView: View, MusicCommandHandling {
 
                             HStack(spacing: 10) {
 
-                                Button("Воспроизвести") { playCatalogTrack(item) }
+                                Button("Включить сейчас") { playCatalogTrack(item) }
                                     .buttonStyle(.borderedProminent)
+
+                                Button("Играть следующим") { playNextCatalogTrack(item) }
+                                    .buttonStyle(.bordered)
 
                                 Button("В очередь") { enqueueCatalogTrack(item) }
                                     .buttonStyle(.bordered)
@@ -8472,6 +8595,16 @@ struct ContentView: View, MusicCommandHandling {
                         perform(.waveCompany)
                     }
                     .accessibilityIdentifier("wave.company")
+                    Button("Волна по эпохе (90-е)") {
+                        showsMusicPanel = false
+                        perform(.waveEra("музыка 90-х"))
+                    }
+                    .accessibilityIdentifier("wave.era")
+                    if deferredOrder != nil {
+                        Text("Отложенный заказ: \(deferredOrder?.artist ?? "") — \(deferredOrder?.title ?? "")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if wave != nil {
                         Button("Вернуться к локальной подборке") {
                             showsMusicPanel = false
@@ -9347,6 +9480,17 @@ struct ContentView: View, MusicCommandHandling {
                 return
             }
             trackEnded = true
+            // P1: finish the one deferred order. After B the original wave is
+            // restored; while B waits, a natural end is its moment to start.
+            if DeferredOrderPlan.needsReturn(deferredOrder) {
+                queueEndDecision = "deferred-return"
+                returnToWaveAfterDeferred()
+                return
+            }
+            if launchDeferredOrderIfPossible() {
+                queueEndDecision = "deferred-start"
+                return
+            }
             // Build 31 (P0): in a real Yandex wave the web player owns the next
             // track. +ONE records the transition and must not request its own.
             if WaveGate.shouldRequestLocalPlayback(onNaturalEnd: wave) {

@@ -1974,6 +1974,12 @@ final class VoiceSessionCoordinator: ObservableObject {
             default:
                 execute(.waveByTrack, response: VoiceLines.waveByTrack, startsMusic: true)
             }
+        case let .waveEra(spoken):
+            if let query = EraWave.query(for: spoken) {
+                execute(.waveEra(query), response: VoiceLines.waveEra, startsMusic: true)
+            } else {
+                speak(VoiceLines.notFound)
+            }
         case .leaveWave: execute(.leaveWave, response: VoiceLines.waveReturn)
         case let .playQuery(query):
             diagnostics.parameters = "catalog-query"

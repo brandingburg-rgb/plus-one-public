@@ -15,6 +15,8 @@ struct DiagnosticTimeline {
         // a command, the first sound with position movement, and a confirmed
         // source. No login, query string, raw phrase or audio is recorded.
         case waveRequested, waveSeedConfirmed, waveTransition, waveSourceConfirmed, waveLocalLaunchBlocked, waveStopped
+        // Build 31 (P1): the single deferred manual order.
+        case waveDeferredPlaced, waveDeferredStarted, waveDeferredReturned
     }
 
     struct Event: Codable {
@@ -179,6 +181,8 @@ struct PlayerTrace: Encodable {
 struct WaveTrace: Encodable {
     enum Event: String, Encodable {
         case requested, seedConfirmed, transition, sourceConfirmed, localLaunchBlocked, stopped, stale
+        /// P1: one deferred manual order — placed, started, returned to the wave.
+        case deferredPlaced, deferredStarted, deferredReturned
     }
     let event: Event
     let requested: String

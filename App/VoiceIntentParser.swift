@@ -42,6 +42,9 @@ enum VoiceIntent: Equatable {
     /// Build 31 (P0): start a real Yandex wave. One source owns the next track;
     /// the payload names which owner.
     case wave(NextTrackOwner)
+    /// P1: an era wave. The payload is the person's own words; the accepted
+    /// music query is derived purely (never a fixed band discography).
+    case waveEra(String)
     /// Return to +ONE's own local reserve/queue.
     case leaveWave
     case unknown
@@ -64,6 +67,7 @@ enum VoiceIntent: Equatable {
         case .finishConversation: return "finishConversation"
         case .repeatPrompt: return "repeatPrompt"
         case .wave: return "wave"
+        case .waveEra: return "waveEra"
         case .leaveWave: return "leaveWave"
         case .unknown: return "unknown"
         }
@@ -71,6 +75,7 @@ enum VoiceIntent: Equatable {
 
     var parameters: String {
         if case let .playQuery(query) = self { return query }
+        if case let .waveEra(spoken) = self { return EraWave.query(for: spoken) ?? "—" }
         if case let .wave(owner) = self { return owner.rawValue }
         return "—"
     }
@@ -129,7 +134,7 @@ enum VoiceIntentParser {
         switch intent {
         case .greeting, .playMusic, .pause, .resume, .next, .previous, .nowPlaying,
              .like, .dislike, .openKaraoke, .backToMusic, .finishConversation, .repeatPrompt,
-             .wave, .leaveWave:
+             .wave, .waveEra, .leaveWave:
             return true
         case .playQuery, .unknown:
             return false
@@ -229,6 +234,14 @@ enum VoiceIntentParser {
                 return .wave(.yandexPersonal)
             }
             return .wave(.yandexTrack)
+        }
+
+        // P1: an era request ("поставь музыку 90-х", "включи 90-е"). It opens
+        // Yandex Music's own era station, so it is recognised before the generic
+        // "put on a track" verb turns the decade into a band search.
+        if EraWave.decadeName(in: text) != nil,
+           hasAny(requestVerbs) || hasAny(["музыку", "музыка", "музыки", "эпоху", "эпоха", "эпохе"]) {
+            return .waveEra(text)
         }
 
         // "Включи/поставь музыку" (no specific track) starts the music flow.
@@ -396,6 +409,7 @@ enum VoiceLines {
     static let waveByTrack = "Включаю волну по этой песне"
     static let wavePersonal = "Включаю мою волну"
     static let waveCompany = "Включаю волну компании"
+    static let waveEra = "Включаю волну по эпохе"
     static let waveReturn = "Возвращаюсь к локальной подборке"
     static let ambiguous = "Нашёл несколько песен. Уточни название или исполнителя."
     static let notFound = "Не получилось найти песню"
