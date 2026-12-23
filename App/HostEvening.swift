@@ -98,6 +98,41 @@ enum HostMaterial {
     }
 }
 
+/// P3: when the proactive host may speak during an active evening. Pure, so the
+/// cadence is covered without a real clock. It never accumulates missed minutes:
+/// the clock counts only active-evening time, and a new suggestion becomes due
+/// only after the gap has really passed since the previous one was spoken.
+enum HostCadence {
+    /// The first suggestion waits for a real hour of active evening.
+    static let firstDelay: Double = 60 * 60
+    /// Later suggestions wait a random 20–30 minutes after the previous one.
+    static let gapRange: ClosedRange<Double> = (20 * 60)...(30 * 60)
+
+    /// Is a suggestion due right now?
+    static func due(activeSeconds: Double, lastSpokenAt: Double?,
+                    firstDelay: Double = HostCadence.firstDelay, gap: Double) -> Bool {
+        guard let lastSpokenAt else { return activeSeconds >= firstDelay }
+        return activeSeconds - lastSpokenAt >= gap
+    }
+
+    /// How long is left before the next suggestion may be made. Zero means due.
+    static func remaining(activeSeconds: Double, lastSpokenAt: Double?,
+                          firstDelay: Double = HostCadence.firstDelay, gap: Double) -> Double {
+        if due(activeSeconds: activeSeconds, lastSpokenAt: lastSpokenAt, firstDelay: firstDelay, gap: gap) {
+            return 0
+        }
+        if let lastSpokenAt { return max(0, lastSpokenAt + gap - activeSeconds) }
+        return max(0, firstDelay - activeSeconds)
+    }
+
+    /// Picks the next gap from the random 20–30 minute window. `roll` is a
+    /// 0...1 value (from the system RNG) so the choice is testable.
+    static func nextGap(roll: Double) -> Double {
+        let span = gapRange.upperBound - gapRange.lowerBound
+        return gapRange.lowerBound + min(max(roll, 0), 1) * span
+    }
+}
+
 /// The rules for the proactive host. Everything here is a pure function of the
 /// evening context and two flags, so the whole policy is testable without a
 /// timer, a microphone or a provider. It never fires during an active game, and

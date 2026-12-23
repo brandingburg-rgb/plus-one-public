@@ -360,6 +360,32 @@ final class EntertainmentTests: XCTestCase {
         XCTAssertNil(HostMaterial.directRequest("включи музыку"))
     }
 
+    func testHostCadenceWaitsAnHourThenRandomTwentyToThirtyMinutes() {
+        // P3: the first suggestion waits a real hour of active evening; after a
+        // spoken suggestion the next one waits a random 20–30 minutes.
+        let gap = HostCadence.nextGap(roll: 0.5)
+        XCTAssertEqual(gap, 25 * 60, accuracy: 0.001)
+        XCTAssertEqual(HostCadence.nextGap(roll: -1), 20 * 60, accuracy: 0.001)
+        XCTAssertEqual(HostCadence.nextGap(roll: 2), 30 * 60, accuracy: 0.001)
+        XCTAssertFalse(HostCadence.due(activeSeconds: 3599, lastSpokenAt: nil, gap: gap))
+        XCTAssertTrue(HostCadence.due(activeSeconds: 3600, lastSpokenAt: nil, gap: gap))
+        // Just one minute after the previous suggestion is not enough.
+        XCTAssertFalse(HostCadence.due(activeSeconds: 3660, lastSpokenAt: 3600, gap: gap))
+        XCTAssertTrue(HostCadence.due(activeSeconds: 3600 + gap, lastSpokenAt: 3600, gap: gap))
+    }
+
+    func testHostCadenceNeverAccumulatesMissedMinutes() {
+        // A long background gap is not banked: the remaining wait is measured
+        // from the clock, never from how many moments were skipped.
+        let gap = 20 * 60
+        XCTAssertEqual(HostCadence.remaining(activeSeconds: 600, lastSpokenAt: nil, gap: gap), 3000)
+        XCTAssertEqual(HostCadence.remaining(activeSeconds: 3600, lastSpokenAt: nil, gap: gap), 0)
+        XCTAssertEqual(HostCadence.remaining(activeSeconds: 3600, lastSpokenAt: 3600, gap: gap), gap)
+        XCTAssertEqual(HostCadence.remaining(activeSeconds: 3600 + gap, lastSpokenAt: 3600, gap: gap), 0)
+        // A test may lower the first delay; the rule stays the same.
+        XCTAssertTrue(HostCadence.due(activeSeconds: 0, lastSpokenAt: nil, firstDelay: 0, gap: gap))
+    }
+
     func testHostEveningContextStaysBoundedAndClassifiesReplies() {
         var evening = EveningContext()
         for index in 0..<20 { evening.record(person: "фраза \(index)") }

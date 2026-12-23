@@ -959,6 +959,9 @@ final class VoiceCoordinatorTests: XCTestCase {
         system.coordinator.setParty(enabled: false, foreground: true, module: .none)
         system.coordinator.hostEnabled = true
         system.coordinator.hostPauseSeconds = 0.15
+        // P3: production waits an hour of active evening; the test needs the
+        // first suggestion immediately.
+        system.coordinator.hostFirstDelaySeconds = 0
         system.coordinator.isGameActive = { false }
         system.coordinator.hostOpenGame = { nil }
 
@@ -993,6 +996,9 @@ final class VoiceCoordinatorTests: XCTestCase {
         system.coordinator.setParty(enabled: false, foreground: true, module: .none)
         system.coordinator.hostEnabled = true
         system.coordinator.hostPauseSeconds = 0.15
+        // P3: production waits an hour of active evening; the test needs the
+        // first suggestion immediately.
+        system.coordinator.hostFirstDelaySeconds = 0
         system.coordinator.isGameActive = { false }
         system.coordinator.start()
         await waitUntil { system.coordinator.isCapturing }

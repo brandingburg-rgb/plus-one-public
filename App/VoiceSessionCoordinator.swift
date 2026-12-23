@@ -546,9 +546,11 @@ final class VoiceSessionCoordinator: ObservableObject {
                 // after a spoken turn, so a quiet evening of music alone never
                 // got its suggestion. `armHostMoment` still requires foreground
                 // and initiative and stays a single, cancellable wait.
+                refreshHostClock()
                 armHostMoment()
                 return
             }
+            stopHostClock()
             hostTimer?.cancel()
             hostPending = nil
         }
@@ -571,7 +573,17 @@ final class VoiceSessionCoordinator: ObservableObject {
     var hostOpenGame: (() -> String?)?
     private var lastSubject = ""
     private var evening = EveningContext()
-    private var hostOffered = false
+    /// P3: when the host last spoke and how much active-evening time has passed.
+    /// The clock counts only live, foreground evening time, so an idle iPad never
+    /// banks a missed suggestion.
+    private var hostLastSpokenAt: Double?
+    private var eveningActiveSeconds: Double = 0
+    private var hostClock: Task<Void, Never>?
+    /// P3 production cadence: the first suggestion after an hour of active
+    /// evening, then a random 20–30 minutes after each spoken one. Tests lower
+    /// `hostFirstDelaySeconds` to zero so they need not wait out an hour.
+    var hostFirstDelaySeconds: Double = HostCadence.firstDelay
+    var hostGapSeconds: Double = HostCadence.nextGap(roll: 0.5)
     private var hostDeclined = false
     private var hostPending: HostOffer?
     /// AI-003: rotates the local toast/joke reserve so a direct request never
@@ -690,11 +702,14 @@ final class VoiceSessionCoordinator: ObservableObject {
             clearConversation()
             hostTimer?.cancel()
             hostPending = nil
+            stopHostClock()
             suspendWake()
             if state.isBusy, wasEnabled {
                 endTurn(reason: enabled ? "app-inactive" : "party-disabled", allowResume: !enabled)
             }
         } else {
+            refreshHostClock()
+            armHostMoment()
             scheduleWake()
         }
     }
@@ -745,7 +760,9 @@ final class VoiceSessionCoordinator: ObservableObject {
         answer = ""
         lastSubject = ""
         evening = EveningContext()
-        hostOffered = false
+        hostLastSpokenAt = nil
+        eveningActiveSeconds = 0
+        stopHostClock()
         hostDeclined = false
         hostTimer?.cancel()
     }
@@ -926,32 +943,64 @@ final class VoiceSessionCoordinator: ObservableObject {
 
     /// Arms the single bounded wait for a quiet pause. Called when an answered
     /// turn ends; cancelled by any new turn. When it fires in silence the host
-    /// may make its one optional suggestion. No polling and no model request.
+    /// may make its suggestion. The wait is at least the quiet pause and at
+    /// least the remaining active time until the P3 cadence is due, so the first
+    /// suggestion really waits for an hour of evening and the next ones for the
+    /// 20–30 minute gap. No polling and no model request.
     private func armHostMoment() {
         hostTimer?.cancel()
-        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy, hostInitiativeActive else { return }
+        guard hostEnabled, foreground, !hostDeclined, !state.isBusy, hostInitiativeActive else { return }
+        let cadence = HostCadence.remaining(activeSeconds: eveningActiveSeconds,
+                                            lastSpokenAt: hostLastSpokenAt,
+                                            firstDelay: hostFirstDelaySeconds,
+                                            gap: hostGapSeconds)
+        let wait = max(hostPauseSeconds, cadence)
         hostTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(self?.hostPauseSeconds ?? 12))
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled, let self, !self.state.isBusy else { return }
             self.offerHostMoment()
         }
     }
 
+    /// P3: counts active-evening seconds. It runs only while the host is on and
+    /// the scene is in the foreground, so a backgrounded or idle iPad never
+    /// banks a missed suggestion. One local timer, no model call.
+    private func refreshHostClock() {
+        guard hostEnabled, foreground, hostInitiativeActive else { stopHostClock(); return }
+        guard hostClock == nil else { return }
+        hostClock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, self.hostEnabled, self.foreground else { return }
+                self.eveningActiveSeconds += 1
+            }
+        }
+    }
+
+    private func stopHostClock() {
+        hostClock?.cancel()
+        hostClock = nil
+    }
+
     /// One local, bounded suggestion in a quiet moment. Off unless the owner
-    /// switched the host on; never fires twice an evening, never during a game,
-    /// and never after the person waved it away. It speaks through the normal
-    /// synthesis path and asks nothing of the model. Internal so tests can drive
-    /// the moment without waiting for a real silence.
+    /// switched the host on; never during a game and never after the person
+    /// waved it away. It is offered only once the P3 cadence is due — after an
+    /// hour of active evening, then every random 20–30 minutes. It speaks
+    /// through the normal synthesis path and asks nothing of the model.
+    /// Internal so tests can drive the moment without waiting for a real hour.
     func offerHostMoment() {
-        guard hostEnabled, foreground, !hostOffered, !hostDeclined, !state.isBusy, hostInitiativeActive else { return }
+        guard hostEnabled, foreground, !hostDeclined, !state.isBusy, hostInitiativeActive else { return }
+        guard HostCadence.due(activeSeconds: eveningActiveSeconds, lastSpokenAt: hostLastSpokenAt,
+                              firstDelay: hostFirstDelaySeconds, gap: hostGapSeconds) else { return }
         guard isGameActive?() != true else { return }
         var context = evening
         context.musicPlaying = router?.observePlayback()?.playing ?? false
         guard let offer = ProactiveHost.offer(for: context,
-                                              alreadyOffered: hostOffered,
+                                              alreadyOffered: false,
                                               declined: hostDeclined,
                                               index: hostLineIndex) else { return }
-        hostOffered = true
+        hostLastSpokenAt = eveningActiveSeconds
+        hostGapSeconds = HostCadence.nextGap(roll: Double.random(in: 0...1))
         hostLineIndex += 1
         hostPending = offer
         suspendWake()
