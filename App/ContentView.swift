@@ -5529,6 +5529,9 @@ struct ContentView: View, MusicCommandHandling {
     @State private var transportRevision = 0
     @Environment(\.scenePhase) private var scenePhase
     @State private var allowNetworkRecognition = UserDefaults.standard.bool(forKey: "plusone.voice.networkConsent")
+    /// Build 31 (P2): how the microphone is processed. The stored choice is read
+    /// at launch and applied to the single input node each time capture starts.
+    @State private var microphoneProcessing = MicrophoneProcessing.restore()
     /// BUG-003: while +ONE is the active foreground scene the screen must not
     /// fall asleep in the middle of a song, quiz or karaoke round. The system
     /// default is restored as soon as the scene leaves the foreground, and the
@@ -5546,12 +5549,14 @@ struct ContentView: View, MusicCommandHandling {
                 audioSession: MockVoiceAudioSession(), endpoint: endpoint))
         } else {
             _voice = StateObject(wrappedValue: VoiceSessionCoordinator.live(
-                allowsNetworkRecognition: { UserDefaults.standard.bool(forKey: "plusone.voice.networkConsent") }))
+                allowsNetworkRecognition: { UserDefaults.standard.bool(forKey: "plusone.voice.networkConsent") },
+                processing: { MicrophoneProcessing.restore() }))
         }
         #else
         _voice = StateObject(wrappedValue: VoiceSessionCoordinator.live(
             allowsNetworkRecognition: { UserDefaults.standard.bool(forKey: "plusone.voice.networkConsent") },
-            policy: .silentSuccess))
+            policy: .silentSuccess,
+            processing: { MicrophoneProcessing.restore() }))
         #endif
         _wakeWord = StateObject(wrappedValue: WakeWordDiagnosticStore(service: WakeWordDiagnosticStore.makeService()))
         #if DEBUG && targetEnvironment(simulator)
@@ -5582,6 +5587,12 @@ struct ContentView: View, MusicCommandHandling {
     /// Set for a few seconds after +ONE itself issues a wave transport command,
     /// so a following transition is attributed to the app rather than to Yandex.
     @State private var waveAppCommandAt: Double?
+    /// P0.1: the ordered guest tastes backing the company wave, and how many
+    /// songs have naturally completed since it started. The wave rotates its
+    /// seed after every two completions. Both are plain strings; no guest
+    /// identity or profile data is stored here.
+    @State private var companyWaveTastes: [String] = []
+    @State private var companyWaveCompletions = 0
 
     @StateObject private var search = CatalogSearch()
     @State private var searchText = ""
@@ -5896,6 +5907,10 @@ struct ContentView: View, MusicCommandHandling {
                                  startURL: String? = nil, keepPage: Bool = false) {
         guard owner.isYandex else { return }
         waveGeneration += 1
+        if owner != .yandexCompany {
+            companyWaveTastes = []
+            companyWaveCompletions = 0
+        }
         flow.cancelPlayback()
         cancelFlowSearch()
         autoReserve.removeAll()
@@ -5932,6 +5947,8 @@ struct ContentView: View, MusicCommandHandling {
         recordWave(.stopped, by: "app", reason: reason)
         self.wave = nil
         waveAppCommandAt = nil
+        companyWaveTastes = []
+        companyWaveCompletions = 0
         flow.reset()
         flow.reopen()
         flowReason = "wave-exit"
@@ -5987,6 +6004,11 @@ struct ContentView: View, MusicCommandHandling {
         wave = session
         recordWave(.transition, by: recentApp ? "app" : "yandex",
                    reason: recentApp ? "app-command-end" : "yandex-natural-end")
+        // P0.1: only a genuine natural end counts toward the company rotation.
+        if session.owner == .yandexCompany, !recentApp {
+            companyWaveCompletions += 1
+            rotateCompanyWaveIfNeeded()
+        }
     }
 
     private func noteWaveLocalLaunchBlocked(_ reason: String) {
@@ -6035,12 +6057,27 @@ struct ContentView: View, MusicCommandHandling {
     /// guest identity leaves the device — only a plain music query is searched.
     private func startCompanyWave(initiator: String) {
         let excluded = roster.artists(\.excluded)
-        let wish = roster.tasteOrder().first { !excluded.contains(MusicRecommender.normalize($0)) }
-        guard let artist = wish else {
+        let tastes = roster.tasteOrder().filter { !excluded.contains(MusicRecommender.normalize($0)) }
+        companyWaveTastes = tastes
+        companyWaveCompletions = 0
+        guard CompanyWavePlan.seedIndex(completedSongs: 0, tasteCount: tastes.count) != nil else {
             // No filled wish: behave exactly like P0 (a personal wave).
             enterYandexWave(.yandexPersonal, initiator: initiator, startURL: "https://music.yandex.ru/")
             return
         }
+        seedCompanyWave(index: 0, initiator: initiator)
+    }
+
+    /// Seeds the company wave on the guest taste at `index`. Every taste but the
+    /// first is used by the rotation, so the opening song is always the first
+    /// active guest's first real taste.
+    private func seedCompanyWave(index: Int, initiator: String) {
+        guard companyWaveTastes.indices.contains(index) else {
+            enterYandexWave(.yandexPersonal, initiator: initiator, startURL: "https://music.yandex.ru/")
+            return
+        }
+        let excluded = roster.artists(\.excluded)
+        let artist = companyWaveTastes[index]
         search.run(artist, origin: .automatic, onResults: { items in
             let allowed = items.first { item in
                 guard let reference = item.reference else { return false }
@@ -6058,6 +6095,17 @@ struct ContentView: View, MusicCommandHandling {
             self.enterYandexWave(.yandexPersonal, initiator: initiator,
                                  startURL: "https://music.yandex.ru/")
         })
+    }
+
+    /// P0.1: rotate the company wave to the next guest taste after every two
+    /// naturally completed songs. Only a genuine natural end counts — an
+    /// app-issued "next" is attributed to the app and never rotates the seed.
+    private func rotateCompanyWaveIfNeeded() {
+        guard wave?.owner == .yandexCompany else { return }
+        guard CompanyWavePlan.shouldRotate(completedSongs: companyWaveCompletions) else { return }
+        guard let index = CompanyWavePlan.seedIndex(completedSongs: companyWaveCompletions,
+                                                    tasteCount: companyWaveTastes.count) else { return }
+        seedCompanyWave(index: index, initiator: "company-rotation")
     }
 
     private var waveStatusLine: String {
@@ -8446,6 +8494,18 @@ struct ContentView: View, MusicCommandHandling {
                         .onChange(of: allowNetworkRecognition) { _, value in
                             UserDefaults.standard.set(value, forKey: "plusone.voice.networkConsent")
                         }
+                    Picker("Микрофон", selection: $microphoneProcessing) {
+                        ForEach(MicrophoneProcessing.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    .onChange(of: microphoneProcessing) { _, value in
+                        value.store()
+                    }
+                    .accessibilityIdentifier("voice.microphoneProcessing")
+                    Text(microphoneProcessing.detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Button("Скопировать отчёт голоса") {
                         UIPasteboard.general.string = voice.report
                     }

@@ -109,3 +109,26 @@ enum WaveGate {
         wave?.generation == generation
     }
 }
+
+/// P0.1: the pure schedule of the company wave. +ONE picks one starting song
+/// that fits the active company and, after every two naturally completed songs,
+/// rotates the wave to the next guest taste. The identity of a guest never
+/// leaves the device and is never guessed — only a plain music query is used.
+/// Kept pure so the rotation is covered on synthetic guest data.
+enum CompanyWavePlan {
+    /// The wave re-seeds itself after this many naturally completed songs.
+    static let songsPerSeed = 2
+
+    /// Which taste seeds the wave after `completedSongs` natural completions.
+    /// `nil` means the company has no usable taste, so the wave stays personal.
+    static func seedIndex(completedSongs: Int, tasteCount: Int) -> Int? {
+        guard tasteCount > 0 else { return nil }
+        return (max(0, completedSongs) / songsPerSeed) % tasteCount
+    }
+
+    /// True only on the second, fourth, ... completion — never on the first, so
+    /// the opening seed is always the first guest's first real taste.
+    static func shouldRotate(completedSongs: Int) -> Bool {
+        completedSongs > 0 && completedSongs % songsPerSeed == 0
+    }
+}

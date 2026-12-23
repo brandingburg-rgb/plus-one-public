@@ -75,4 +75,45 @@ final class YandexWaveTests: XCTestCase {
         XCTAssertEqual(VoiceIntentParser.parse("не включай мою волну"), .unknown)
         XCTAssertEqual(VoiceIntentParser.parse("скажи «включи мою волну»"), .unknown)
     }
+
+    // MARK: - P0.1 company wave (synthetic guest data)
+
+    /// A small fictitious company: two guests, one shared and one excluded
+    /// artist each. No real person or profile is involved.
+    private func company() -> EveningRoster {
+        var roster = EveningRoster()
+        roster.join(EveningGuest(name: "Гость A", artists: "Ария, Кино", excluded: "Мираж"))
+        roster.join(EveningGuest(name: "Гость B", artists: "Кино, Наутилус"))
+        return roster
+    }
+
+    func testTheCompanyOpeningSeedIsTheFirstGuestsFirstRealTaste() {
+        let tastes = company().tasteOrder()
+        XCTAssertEqual(tastes, ["Ария", "Кино", "Наутилус"])
+        XCTAssertEqual(CompanyWavePlan.seedIndex(completedSongs: 0, tasteCount: tastes.count), 0)
+    }
+
+    func testTheCompanyWaveRotatesAfterEveryTwoNaturallyCompletedSongs() {
+        let count = company().tasteOrder().count
+        XCTAssertFalse(CompanyWavePlan.shouldRotate(completedSongs: 1))
+        XCTAssertTrue(CompanyWavePlan.shouldRotate(completedSongs: 2))
+        XCTAssertEqual(CompanyWavePlan.seedIndex(completedSongs: 2, tasteCount: count), 1)
+        XCTAssertEqual(CompanyWavePlan.seedIndex(completedSongs: 4, tasteCount: count), 2)
+        // After the last taste the rotation cycles back to the first guest.
+        XCTAssertEqual(CompanyWavePlan.seedIndex(completedSongs: 6, tasteCount: count), 0)
+    }
+
+    func testAnExcludedArtistIsNeverUsedAsACompanySeed() {
+        let excluded = company().artists(\.excluded)
+        let tastes = company().tasteOrder().filter { !excluded.contains(MusicRecommender.normalize($0)) }
+        XCTAssertFalse(tastes.contains("Мираж"))
+        XCTAssertEqual(tastes, ["Ария", "Кино", "Наутилус"])
+    }
+
+    func testACompanyWithoutAnyTasteFallsBackToAPersonalWave() {
+        var roster = EveningRoster()
+        roster.join(EveningGuest(name: "Гость без вкусов"))
+        XCTAssertTrue(roster.tasteOrder().isEmpty)
+        XCTAssertNil(CompanyWavePlan.seedIndex(completedSongs: 0, tasteCount: 0))
+    }
 }
