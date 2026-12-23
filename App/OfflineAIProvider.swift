@@ -36,6 +36,10 @@ final class OfflineAIProvider: AIProvider {
         case .nowPlaying, .greeting, .openKaraoke, .backToMusic,
              .finishConversation, .repeatPrompt, .unknown:
             return [.noAction]
+        // A wave is a live Yandex-owned session the offline provider cannot
+        // start, so it honestly plans no local action.
+        case .wave, .waveEra, .leaveWave:
+            return [.noAction]
         }
     }
 

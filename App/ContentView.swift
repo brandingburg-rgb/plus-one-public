@@ -5963,7 +5963,7 @@ struct ContentView: View, MusicCommandHandling {
     /// Return to the familiar local mode. The local queue/search/refill is
     /// re-armed only by the person's explicit command, never automatically.
     private func leaveYandexWave(reason: String) {
-        guard let wave else { return }
+        guard wave != nil else { return }
         recordWave(.stopped, by: "app", reason: reason)
         self.wave = nil
         waveAppCommandAt = nil
