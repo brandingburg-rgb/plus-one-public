@@ -411,6 +411,8 @@ final class VoiceSessionCoordinator: ObservableObject {
         report.recognitionActive = speech.diagnostics.recognitionTaskActive
         report.recognitionMode = speech.diagnostics.mode
         report.voiceProcessing = speech.diagnostics.voiceProcessing
+        report.voiceProcessingMode = speech.diagnostics.voiceProcessingMode
+        report.voiceProcessingFallback = speech.diagnostics.voiceProcessingFallback
         report.contextHints = speech.diagnostics.contextHints
         if let last = report.signal?.lastUptime {
             report.recentBuffer = speech.diagnostics.tapInstalled && ProcessInfo.processInfo.systemUptime - last < 1
@@ -1154,9 +1156,11 @@ final class VoiceSessionCoordinator: ObservableObject {
     }
 
     static func live(allowsNetworkRecognition: @escaping () -> Bool,
-                     policy: VoiceResponsePolicy = .confirming) -> VoiceSessionCoordinator {
+                     policy: VoiceResponsePolicy = .confirming,
+                     processing: @escaping () -> MicrophoneProcessing = { .standard }) -> VoiceSessionCoordinator {
         VoiceSessionCoordinator(
-            speech: SpeechRecognitionService(allowsNetworkRecognition: allowsNetworkRecognition),
+            speech: SpeechRecognitionService(allowsNetworkRecognition: allowsNetworkRecognition,
+                                             processing: processing),
             synthesis: SpeechSynthesisFactory.makeFromDefaults(),
             audioSession: SystemVoiceAudioSession(),
             policy: policy

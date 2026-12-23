@@ -116,6 +116,8 @@ struct SpeechDiagnostics: Equatable {
     var engineRunning = false
     var tapInstalled = false
     var voiceProcessing: Bool?
+    var voiceProcessingMode = "standard"
+    var voiceProcessingFallback = "none"
     var contextHints = false
     var recognitionTaskActive = false
     var endedAudio = false
@@ -169,6 +171,7 @@ final class SpeechRecognitionService: SpeechRecognizing {
 
     private let locale: Locale
     private let allowsNetworkRecognition: () -> Bool
+    private let processing: () -> MicrophoneProcessing
 
     private lazy var recognizer = SFSpeechRecognizer(locale: locale)
     private let audioEngine = AVAudioEngine()
@@ -186,9 +189,11 @@ final class SpeechRecognitionService: SpeechRecognizing {
     var onSound: ((UUID, TimeInterval) -> Void)?
 
     init(localeIdentifier: String = "ru-RU",
-         allowsNetworkRecognition: @escaping () -> Bool = { false }) {
+         allowsNetworkRecognition: @escaping () -> Bool = { false },
+         processing: @escaping () -> MicrophoneProcessing = { .standard }) {
         self.locale = Locale(identifier: localeIdentifier)
         self.allowsNetworkRecognition = allowsNetworkRecognition
+        self.processing = processing
         diagnostics.locale = localeIdentifier
     }
 
@@ -253,8 +258,8 @@ final class SpeechRecognitionService: SpeechRecognizing {
         diagnostics.mode = onDevice ? "on-device" : "network"
         diagnostics.lastError = "none"
 
+        configureVoiceProcessing()
         let input = audioEngine.inputNode
-        diagnostics.voiceProcessing = input.isVoiceProcessingEnabled
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             cancel()
@@ -326,8 +331,8 @@ final class SpeechRecognitionService: SpeechRecognizing {
                 failure()
             })
             guard wakeID == id, !Task.isCancelled else { pipeline.stop(); throw CancellationError() }
+            configureVoiceProcessing()
             let input = audioEngine.inputNode
-            diagnostics.voiceProcessing = input.isVoiceProcessingEnabled
             diagnostics.contextHints = pipeline.contextHints
             let hardware = input.outputFormat(forBus: 0)
             guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw SpeechRecognitionError.audioEngine }
@@ -383,6 +388,49 @@ final class SpeechRecognitionService: SpeechRecognizing {
     }
 
     private var engineCheckpoint: ((String) -> Void)?
+
+    /// Build 31 (P2): applies the person's microphone mode to the single input
+    /// node. The system Voice Processing I/O chain (acoustic echo cancellation,
+    /// noise suppression, automatic gain control) must be enabled before any tap
+    /// or format is read. It always runs inside a safe fallback: a failure never
+    /// breaks recognition, it only records why and returns to the standard path.
+    private func configureVoiceProcessing() {
+        let mode = processing()
+        let input = audioEngine.inputNode
+        diagnostics.voiceProcessingMode = mode.rawValue
+        let wanted = MicrophoneProcessingPolicy.usesVoiceProcessing(
+            mode: mode, inputIsBluetooth: Self.inputIsBluetooth)
+        guard wanted else {
+            if input.isVoiceProcessingEnabled { try? input.setVoiceProcessingEnabled(false) }
+            diagnostics.voiceProcessing = input.isVoiceProcessingEnabled
+            diagnostics.voiceProcessingFallback = "none"
+            return
+        }
+        do {
+            try input.setVoiceProcessingEnabled(true)
+            if #available(iOS 17.0, *), mode == .enhanced {
+                input.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                    enableAdvancedDucking: true, duckingLevel: .mid)
+            }
+            diagnostics.voiceProcessingFallback = "none"
+        } catch {
+            // Return to the familiar path instead of leaving the engine in a
+            // half-configured voice state.
+            try? input.setVoiceProcessingEnabled(false)
+            diagnostics.voiceProcessingFallback = MicrophoneProcessingPolicy
+                .fallsBackToStandardOnFailure(mode) ? "standard" : "none"
+        }
+        diagnostics.voiceProcessing = input.isVoiceProcessingEnabled
+    }
+
+    /// The capture route can be a Bluetooth headset only when the system selected
+    /// it; +ONE itself always asks for the built-in input, so a Bluetooth
+    /// speaker stays on A2DP and is never forced into the hands-free profile.
+    private static var inputIsBluetooth: Bool {
+        AVAudioSession.sharedInstance().currentRoute.inputs.contains {
+            $0.portType == .bluetoothHFP || $0.portType == .bluetoothLE
+        }
+    }
 
     func setEngineCheckpoint(_ checkpoint: @escaping (String) -> Void) {
         engineCheckpoint = checkpoint

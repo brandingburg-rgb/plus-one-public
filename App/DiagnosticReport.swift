@@ -227,6 +227,8 @@ struct VoiceHealth: Encodable {
     var recognitionMode = "—"
     var contextHints = false
     var voiceProcessing: Bool?
+    var voiceProcessingMode = "standard"
+    var voiceProcessingFallback = "none"
     var lastFailureClass: String?
     var duckStartedMs: Int?
     var duckRequestMs: Int?
