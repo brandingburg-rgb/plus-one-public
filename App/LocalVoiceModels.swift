@@ -197,3 +197,55 @@ enum WaveWriter {
         return data
     }
 }
+
+/// P2: measures a finished local synthesis and applies one bounded gain so a
+/// quiet phrase is raised toward a comfortable target while a loud one is never
+/// allowed to clip. There is still exactly one level control in the app (the
+/// system volume): this only removes the phrase-to-phrase spread. It refuses to
+/// amplify near-silence (so it never pumps decoder noise between utterances)
+/// and caps the result at a peak ceiling (so nothing clips). Pure, so the
+/// policy is covered without a model or a device.
+enum PcmLevel {
+    /// The RMS a spoken phrase is aimed at, linear full scale (~ -20 dBFS).
+    static let targetRMS: Float = 0.10
+    /// The most a quiet phrase may be raised (~ +12 dB); beyond it we would be
+    /// lifting noise rather than speech.
+    static let maxGain: Float = 4.0
+    /// The most a loud phrase may be attenuated (~ -6 dB).
+    static let minGain: Float = 0.5
+    /// The peak an aligned phrase may reach (~ -0.3 dBFS).
+    static let ceiling: Float = 0.97
+    /// At or below this RMS a phrase counts as silence and is left untouched.
+    static let silenceFloor: Float = 0.002
+
+    static func rms(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        var sum: Double = 0
+        for sample in samples { let value = Double(sample); sum += value * value }
+        return Float((sum / Double(samples.count)).squareRoot())
+    }
+
+    static func peak(_ samples: [Float]) -> Float {
+        var highest: Float = 0
+        for sample in samples { highest = max(highest, abs(sample)) }
+        return highest
+    }
+
+    /// The single gain that moves `samples` toward `targetRMS`, bounded by the
+    /// raise and cut limits, then reduced further if it would exceed the ceiling.
+    static func gain(for samples: [Float]) -> Float {
+        let level = rms(samples)
+        guard level > silenceFloor else { return 1 }
+        var gain = min(maxGain, max(minGain, targetRMS / level))
+        let high = peak(samples) * gain
+        if high > ceiling { gain = ceiling / max(peak(samples), .leastNonzeroMagnitude) }
+        return gain
+    }
+
+    /// The aligned samples: silence untouched, everything else peak-safe.
+    static func aligned(_ samples: [Float]) -> [Float] {
+        let gain = gain(for: samples)
+        guard gain != 1 else { return samples }
+        return samples.map { max(-ceiling, min(ceiling, $0 * gain)) }
+    }
+}

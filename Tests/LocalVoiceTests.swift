@@ -134,6 +134,47 @@ final class LocalVoiceTests: XCTestCase {
         XCTAssertEqual(data.i16(52), -32767)            // clamped down
     }
 
+    func testPcmLevelRaisesQuietPhraseWithinTheRaiseLimit() throws {
+        // A quiet phrase (RMS far below the target) is raised toward the target,
+        // but never by more than the raise limit, and never clips.
+        let quiet = (0..<2205).map { $0 % 2 == 0 ? Float(0.01) : Float(-0.01) }
+        let gain = PcmLevel.gain(for: quiet)
+        XCTAssertGreaterThan(gain, 1)
+        XCTAssertLessThanOrEqual(gain, PcmLevel.maxGain)
+        let raised = PcmLevel.aligned(quiet)
+        XCTAssertGreaterThan(PcmLevel.rms(raised), PcmLevel.rms(quiet))
+        XCTAssertLessThanOrEqual(PcmLevel.peak(raised), PcmLevel.ceiling)
+    }
+
+    func testPcmLevelLeavesSilenceUntouched() throws {
+        let silence = [Float](repeating: 0, count: 128)
+        XCTAssertEqual(PcmLevel.gain(for: silence), 1)
+        XCTAssertEqual(PcmLevel.aligned(silence), silence)
+        // Near-silence below the floor is not pumped between utterances.
+        let noise = [Float](repeating: 0.001, count: 128)
+        XCTAssertEqual(PcmLevel.gain(for: noise), 1)
+    }
+
+    func testPcmLevelAttenuatesLoudPhraseAndProtectsPeaks() throws {
+        // A phrase already near full scale is attenuated, not raised, and its
+        // peak stays under the ceiling.
+        let loud = [Float](repeating: 0.999, count: 256)
+        let gain = PcmLevel.gain(for: loud)
+        XCTAssertLessThan(gain, 1)
+        XCTAssertGreaterThanOrEqual(gain, PcmLevel.minGain)
+        XCTAssertLessThanOrEqual(PcmLevel.peak(PcmLevel.aligned(loud)), PcmLevel.ceiling)
+    }
+
+    func testPcmLevelCeilingWinsOverTargetOnTransients() throws {
+        // A phrase whose RMS is quiet but which carries a loud transient must not
+        // clip: the ceiling constrains the gain below the target gain.
+        var samples = [Float](repeating: 0.01, count: 512)
+        samples[10] = 0.8
+        let unclipped = PcmLevel.gain(for: samples)
+        XCTAssertLessThanOrEqual(PcmLevel.peak(samples) * unclipped, PcmLevel.ceiling + 1e-6)
+        XCTAssertLessThanOrEqual(PcmLevel.peak(PcmLevel.aligned(samples)), PcmLevel.ceiling)
+    }
+
     func testAvailabilityCacheReturnsSameResolvedFilesRepeatedly() throws {
         try makeModelFolder(named: "DmitriVoice", modelBytes: approvedBytes())
         // Use a spec that pins the bytes we wrote so the hash check passes.

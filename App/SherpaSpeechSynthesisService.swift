@@ -280,7 +280,7 @@ final class SherpaSpeechSynthesisService: NSObject, SpeechSynthesizing, AVAudioP
 
     private func play(samples: [Float], sampleRate: Int, id: Int) {
         guard generation == id else { return }
-        let data = WaveWriter.pcm16Mono(samples: samples, sampleRate: sampleRate)
+        let data = WaveWriter.pcm16Mono(samples: PcmLevel.aligned(samples), sampleRate: sampleRate)
         do {
             let player = try AVAudioPlayer(data: data)
             player.delegate = self
