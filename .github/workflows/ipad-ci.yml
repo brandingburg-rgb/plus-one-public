@@ -21,10 +21,12 @@ jobs:
     # macOS label: arm64 `macos-15`, `macos-26` and the Intel pools. Nothing in
     # this workflow causes it and no label is a certain fix, so the label is
     # just one of the pools; `macos-26-intel` was chosen after three
-    # acquisitions in a row failed on `macos-15-intel`. The toolchain is no
-    # longer pinned to a fixed Xcode path, so the same workflow runs on either
-    # Intel image; the newest installed Xcode is selected below.
-    runs-on: macos-26-intel
+    # acquisitions in a row failed on `macos-15-intel`, and the standard arm64
+    # `macos-15` pool (the largest) is used after eight more failures on
+    # `macos-26-intel`. The toolchain is no longer pinned to a fixed Xcode
+    # path, so the same workflow runs on any image; the newest installed Xcode
+    # is selected below.
+    runs-on: macos-15
     # Run 49303599587 hit 45 minutes during the device build after a cold boot.
     timeout-minutes: 75
     steps:

@@ -49,9 +49,10 @@ jobs:
     # GitHub's hosted macOS capacity shortage (actions/runner#4833) cancels jobs
     # after ~15 minutes with "The job was not acquired by Runner of type hosted"
     # on every macOS label. The label is therefore just one pool; `macos-26-intel`
-    # is used after three acquisitions failed on `macos-15-intel`. The toolchain
-    # is not pinned to a fixed Xcode path, so either Intel image works.
-    runs-on: macos-26-intel
+    # was used after three acquisitions failed on `macos-15-intel`, and the
+    # standard arm64 `macos-15` pool after eight more failed on `macos-26-intel`.
+    # The toolchain is not pinned to a fixed Xcode path, so any image works.
+    runs-on: macos-15
     timeout-minutes: 75
     env:
       SHERPA_ZIP_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v1.13.6-ios-static.xcframework.zip
