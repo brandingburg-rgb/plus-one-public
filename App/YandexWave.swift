@@ -47,7 +47,7 @@ enum WaveEvidence: String, Codable {
     /// The command was sent; nothing is proven yet.
     case requested
     /// The seed track really moved: a fresh position beyond its start.
-    case firstSound
+    case positionMoving
     /// A later track was confirmed by position + metadata after a natural end,
     /// with no +ONE launch in between.
     case transition
@@ -81,7 +81,7 @@ struct WaveSession: Equatable {
     /// wave the app cannot prove.
     var sourceLabel: String {
         guard owner.isYandex else { return NextTrackOwner.local.requestedLabel }
-        return (evidence == .sourceConfirmed || evidence == .transition)
+        return evidence == .sourceConfirmed
             ? owner.requestedLabel
             : "Яндекс Музыка · источник не подтверждён"
     }

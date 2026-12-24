@@ -1325,6 +1325,9 @@ struct MusicSnapshot: Decodable {
     var mediaSeconds: Double? = nil
     var mediaDuration: Double? = nil
     var mediaPaused: Bool? = nil
+    var documentID: String? = nil
+    var mediaCount: Int? = nil
+    var activeBase: Double? = nil
     var mediaIdentity: Int? = nil
     var mediaReadyState: Int? = nil
     var mediaSeeking: Bool? = nil
@@ -1721,9 +1724,9 @@ final class OneMusicLoginTest:
     func trace(_ event: PlayerTrace.Event, report: MediaDuckingReport? = nil) {
         let sample = snapshot
         let duck = report ?? sample?.ducking
-        let base = duck?.base
+        let base = sample?.activeBase ?? duck?.base
         let fade = duck.flatMap { PlayerTrace.Fade(rawValue: $0.status) }
-        let returning = fade == .up || fade == .restored
+        let returning = fade != .down && fade != .ducked
         let row = PlayerTrace(event: event, attempt: attempt?.id ?? 0, generation: generation, revision: revision,
             kind: attempt?.kind, result: attempt?.result, path: dispatchPath,
             at: ProcessInfo.processInfo.systemUptime, previousAt: priorPoint?.0,
@@ -1732,9 +1735,10 @@ final class OneMusicLoginTest:
             paused: sample?.mediaPaused, seeking: sample?.mediaSeeking, ended: sample?.mediaEnded,
             muted: sample?.mediaMuted, volume: sample?.mediaVolume, base: base,
             target: base.map { returning ? $0 : $0 * (duck?.factor ?? 0.1) },
-            readback: duck?.readback, lease: duck?.lease, fade: fade,
+            readback: sample?.mediaVolume, lease: duckingLease, fade: fade,
             route: routeType(), systemVolume: AVAudioSession.sharedInstance().outputVolume,
-            webState: Int(webState.rawValue))
+            webState: Int(webState.rawValue), mediaCount: sample?.mediaCount,
+            duckReason: quizLease != nil ? "quiz" : (duckingLease != nil ? "speech" : "none"))
         if sessionTrace.count == 64 { sessionTrace.removeFirst() }
         sessionTrace.append(row)
     }
@@ -2022,6 +2026,39 @@ final class OneMusicLoginTest:
       let activeMetadata = null;
       let activeMediaIDs = new WeakMap();
       let activeMediaSerial = 0;
+      const levels = new WeakMap();
+      const candidates = new Set();
+      const positions = new WeakMap();
+      function remember(media) {
+        if (!activeMediaIDs.has(media)) activeMediaIDs.set(media, ++activeMediaSerial);
+        candidates.add(media);
+        if (candidates.size > 8) candidates.delete(candidates.values().next().value);
+      }
+      function selectMedia(media, meta) {
+        if (activeMedia !== media && duckEntry) {
+          clearTimeout(duckTimer);
+          duckTimer = null;
+          restoreDuckEntry();
+        }
+        activeMedia = media;
+        activeMetadata = meta?.title && meta?.artist ? {title:meta.title, artist:meta.artist} : null;
+        if (media.volume > 0 && !duckEntry) levels.set(media,media.volume);
+        attachDucking(media, duckEnabled && duckReport.status !== 'idle');
+      }
+      function reconcile(meta) {
+        const moving = [];
+        for (const item of candidates) {
+          const old = positions.get(item);
+          positions.set(item,item.currentTime);
+          if (item.paused || item.ended || item.seeking || item.muted || item.readyState < 2) continue;
+          const start = mediaStarted.get(item);
+          if (start?.title === meta?.title && start?.artist === meta?.artist &&
+              item.currentTime > old && item.volume > 0) moving.push(item);
+        }
+        if (moving.length === 1 && moving[0] !== activeMedia &&
+            (activeMedia?.paused || activeMedia?.ended || activeMedia?.muted || activeMedia?.volume === 0))
+          selectMedia(moving[0],meta);
+      }
       let endStatus = 'not-seen';
       let endedEvents = 0;
       let startRoute = null, startID = 0, dispatchFailure = null;
@@ -2074,7 +2111,7 @@ final class OneMusicLoginTest:
       function attachDucking(media, transfer) {
         if (!duckEnabled || duckEntry?.media === media) return;
         const previousRestore = restoreDuckEntry();
-        const base = media.volume;
+        const base = media.volume === 0 ? levels.get(media) : media.volume;
         duckReport = { status: 'unsupported', factor: duckingFactor, base: Number.isFinite(base) ? base : null,
                        media: activeMediaIDs.get(media), transfer, previousRestore,
                        fade: transfer ? 'applied-on-switch' : 'down-started' };
@@ -2098,10 +2135,10 @@ final class OneMusicLoginTest:
         if (duckTimer !== null) clearTimeout(duckTimer);
         duckTimer = null;
         const entry = duckEntry;
-        if (!entry) return;
+        if (!entry || entry.media !== activeMedia) return;
         const current = entry.media.volume;
         if (!volumeMatches(current, entry.last)) {
-          if (!duckEnabled) {
+          if (!duckEnabled && current !== 0) {
             duckReport.status = 'source-changed';
             duckEntry = null;
             return;
@@ -2111,13 +2148,23 @@ final class OneMusicLoginTest:
             duckEntry = null;
             return;
           }
-          entry.base = current;
-          entry.from = current;
-          entry.last = current;
-          entry.target = current * duckingFactor;
-          entry.start = Date.now();
-          duckReport.base = current;
-          duckReport.sourceChanged = true;
+          if (current === 0) {
+            if (entry.media !== activeMedia || entry.media.muted || entry.media.paused || entry.media.ended) {
+              duckEntry = null;
+              duckReport.status = 'source-changed';
+              return;
+            }
+            entry.last = 0;
+          } else {
+            levels.set(entry.media,current);
+            entry.base = current;
+            entry.from = current;
+            entry.last = current;
+            entry.target = current * duckingFactor;
+            entry.start = Date.now();
+            duckReport.base = current;
+            duckReport.sourceChanged = true;
+          }
         }
         const progress = Math.min(1, (Date.now() - entry.start) / entry.duration);
         const value = entry.from + (entry.target - entry.from) * progress;
@@ -2134,7 +2181,7 @@ final class OneMusicLoginTest:
             return;
           }
         }
-        duckTimer = setTimeout(tickDucking, progress === 1 ? 100 : 25);
+        duckTimer = setTimeout(() => { if (duckEntry === entry) tickDucking(); }, progress === 1 ? 100 : 25);
       }
 
       function musicDucking(action, argument) {
@@ -2155,7 +2202,7 @@ final class OneMusicLoginTest:
           if (duckEntry) {
             const entry = duckEntry;
             if (!volumeMatches(entry.media.volume, entry.last)) {
-              entry.base = entry.media.volume;
+              if (entry.media.volume > 0) entry.base = entry.media.volume;
               duckReport.base = entry.base;
             }
             entry.from = entry.last = entry.media.volume;
@@ -2189,20 +2236,24 @@ final class OneMusicLoginTest:
           duckReport.restore = restoreDuckEntry();
           duckReport.status = duckReport.restore;
         }
-        return { ...duckReport, lease, paused: duckEntry?.media.paused ?? null };
+        return { ...duckReport, lease, paused: activeMedia?.paused ?? null,
+                 media: activeMediaIDs.get(activeMedia),
+                 readback: activeMedia?.volume ?? null,
+                 base: duckEntry?.base ?? (activeMedia?.volume > 0 ? activeMedia.volume : levels.get(activeMedia)) ?? null };
       }
 
       function playing(event) {
         const media = event.target;
         if (!event.isTrusted || !(media instanceof HTMLMediaElement)) return;
         const meta = ms?.metadata;
-        if (!mediaStarted.has(media)) {
+        if (media !== activeMedia || !mediaStarted.has(media)) {
           mediaStarted.set(media, { time: Date.now(), title: meta?.title, artist: meta?.artist });
         }
-        activeMedia = media;
-        activeMetadata = meta?.title && meta?.artist ? { title: meta.title, artist: meta.artist } : null;
-        if (!activeMediaIDs.has(media)) activeMediaIDs.set(media, ++activeMediaSerial);
-        attachDucking(media, duckEntry !== null || duckReport.status === 'no-element');
+        remember(media);
+        positions.set(media,media.currentTime);
+        if (media.volume === 0 && activeMedia && !activeMedia.paused && !activeMedia.ended &&
+            activeMedia.volume > 0 && activeMetadata?.title === meta?.title && activeMetadata?.artist === meta?.artist) return;
+        selectMedia(media,meta);
       }
       function seeking(event) {
         if (event.isTrusted && event.target instanceof HTMLMediaElement) {
@@ -2401,6 +2452,7 @@ final class OneMusicLoginTest:
       function snapshot() {
 
         const meta = ms?.metadata;
+        reconcile(meta);
         const identity = activeMetadata;
         const currentMedia = identity?.title && identity.title === meta?.title &&
             identity.artist && identity.artist === meta?.artist ? activeMedia : null;
@@ -2440,7 +2492,8 @@ final class OneMusicLoginTest:
           artist: meta?.artist || null,
           album: meta?.album?.trim() || null,
           state: ms?.playbackState || null,
-          pageMode,
+          pageMode, documentID: voiceDocument, mediaCount: candidates.size,
+          activeBase: currentMedia ? (duckEntry?.base ?? (currentMedia.volume > 0 ? currentMedia.volume : levels.get(currentMedia))) : null,
 
           actionHook,
           positionHook,
@@ -2479,6 +2532,35 @@ final class OneMusicLoginTest:
 
       function run(action, seek) {
 
+        if (action === 'wave-play') {
+          const meta = ms?.metadata;
+          if (embedded || !Array.isArray(seek) || seek[0] !== voiceDocument ||
+              !meta?.title || !meta.artist || meta.title !== seek[1] || meta.artist !== seek[2] ||
+              !handlers.has('play') || ms.playbackState === 'playing' ||
+              (activeMedia && !activeMedia.paused && !activeMedia.ended)) return 'blocked';
+          try {
+            const task = handlers.get('play')({action:'play'});
+            Promise.resolve(task).catch(() => { mediaPlayOutcome = 'wave-rejected'; });
+            return 'play-requested';
+          } catch (_) { return 'wave-rejected'; }
+        }
+        if (action === 'repair-level') {
+          const sample = snapshot();
+          const media = activeMedia;
+          if (!Array.isArray(seek) || seek[1] !== voiceDocument || !sample.mediaIdentity ||
+              seek[0] !== sample.mediaIdentity || media.paused !== false || media.ended ||
+              media.seeking || media.muted || media.readyState < 2 || media.volume !== 0 ||
+              [...candidates].some(other => other !== media && !other.paused && !other.ended &&
+                 !other.muted && other.volume > 0 && other.readyState >= 2)) return false;
+          const base = duckEntry?.base ?? levels.get(media) ?? 1;
+          levels.set(media,base);
+          if (duckEnabled && !duckEntry) attachDucking(media,true);
+          if (duckEnabled && !duckEntry) return false;
+          const entry = duckEntry ?? {media};
+          if (!writeDuckVolume(entry,duckEnabled ? base * duckingFactor : base)) return false;
+          if (duckEntry) { entry.from = entry.target = entry.last; tickDucking(); }
+          return true;
+        }
         if (action.startsWith('duck-')) return musicDucking(action.slice(5), seek);
         if (action === 'voice-sample' || action === 'voice-resume') {
           const current = snapshot();
@@ -2858,11 +2940,43 @@ final class OneMusicLoginTest:
     /// Build 31 (P0): open the full web player page (never the per-track
     /// widget). This is the only shape in which Yandex Music itself can own the
     /// next track. The page is loaded as-is and observed read-only.
+    func repairLevel() {
+        guard !transportPaused, ready, isMusicOrigin, let sample = snapshot,
+              let id = sample.mediaIdentity, let document = sample.documentID,
+              sample.mediaVolume == 0, sample.mediaMuted == false, sample.mediaPaused == false,
+              let data = try? JSONEncoder().encode(document), let literal = String(data: data, encoding: .utf8) else { return }
+        let token = generation
+        web.evaluateJavaScript("window.__plusOneMediaProbe?.run('repair-level', [\(id),\(literal)])") { [weak self] _, _ in
+            guard let self, self.generation == token else { return }
+            self.refreshSnapshot()
+            self.trace(.recovery)
+        }
+    }
+
+    func requestWavePlay(document: String, title: String, artist: String) {
+        guard isFullPage, ready, !busy, !transportPaused, snapshot?.documentID == document,
+              let data = try? JSONEncoder().encode([document, title, artist]),
+              let args = String(data: data, encoding: .utf8) else { return }
+        preparePlaybackAudio?()
+        web.evaluateJavaScript("window.__plusOneMediaProbe?.run('wave-play', \(args))", completionHandler: nil)
+    }
+
+    func stopWavePage() {
+        waveNavigation = nil
+        if !ready { web.stopLoading() }
+        transportPaused = true
+        revision += 1
+        busy = false
+        web.pauseAllMediaPlayback(completionHandler: nil)
+    }
+
+    private var waveNavigation: WKNavigation?
     @discardableResult
     func openFullPage(_ address: String) -> WKNavigation? {
         leaveAttempt()
         autoStartTrack = nil
-        return load(address, original: true)
+        waveNavigation = load(address, original: false)
+        return waveNavigation
     }
 
     func openAlbum() {
@@ -3623,7 +3737,7 @@ final class OneMusicLoginTest:
         host = webView.url?.host ?? "—"
         canGoBack = webView.canGoBack
 
-        if !isWidget {
+        if !isWidget && (!isMusicOrigin || waveNavigation == nil || waveNavigation !== navigation) {
             showOriginal = true
         }
     }
@@ -5585,7 +5699,15 @@ struct ContentView: View, MusicCommandHandling {
     /// Build 31 (P0): the active real Yandex wave. When set, exactly one source
     /// (Yandex Music) chooses the next track and every local selection path is
     /// suspended. `nil` means the familiar local mode, which is never removed.
+    @AppStorage("music.experimentalWave") private var experimentalWave = false
+    @State private var stableReason = "default"
     @State private var wave: WaveSession?
+    @State private var waveStartState = "idle"
+    @State private var positionAnchor: Double?
+    @State private var anchorMedia: Int?
+    @State private var waveDocument: String?
+    @State private var waveSeedTitle: String?
+    @State private var waveSeedArtist: String?
     @State private var waveGeneration = 0
     @State private var waveTrace: [WaveTrace] = []
     /// Set for a few seconds after +ONE itself issues a wave transport command,
@@ -5906,7 +6028,7 @@ struct ContentView: View, MusicCommandHandling {
         guard let wave else { return }
         if let kind = diagnosticWaveKind(event) { voice.diagnosticTimeline.record(kind) }
         let row = WaveTrace(event: event, requested: wave.owner.rawValue,
-                            confirmed: (confirmed ?? wave.owner).rawValue,
+                            confirmed: confirmed?.rawValue ?? (wave.evidence == .sourceConfirmed ? wave.owner.rawValue : "unconfirmed"),
                             generation: wave.generation, startedBy: wave.initiator, by: by,
                             evidence: wave.evidence.rawValue, seedLabel: wave.seedLabel,
                             sourceLabel: wave.sourceLabel, localLaunches: wave.localLaunches,
@@ -5920,7 +6042,13 @@ struct ContentView: View, MusicCommandHandling {
     private func enterYandexWave(_ owner: NextTrackOwner, initiator: String,
                                  seed: CatalogTrack? = nil, seedLabel: String? = nil,
                                  startURL: String? = nil, keepPage: Bool = false) {
-        guard owner.isYandex else { return }
+        guard experimentalWave, owner.isYandex else { return }
+        waveStartState = keepPage ? "existing-player" : "requested"
+        waveSeedTitle = seed?.title ?? (owner == .yandexTrack ? currentSong?.title : nil)
+        waveSeedArtist = seed?.artist ?? (owner == .yandexTrack ? currentSong?.artist : nil)
+        positionAnchor = nil
+        anchorMedia = nil
+        waveDocument = nil
         // A new wave is a new direction, so any deferred order is dropped.
         cancelDeferredOrder()
         waveGeneration += 1
@@ -5956,7 +6084,7 @@ struct ContentView: View, MusicCommandHandling {
         waveStartURL = address
         if !keepPage {
             test.openFullPage(address)
-        }
+        } else { test.showOriginal = false }
         showsMusicPanel = false
     }
 
@@ -5966,6 +6094,8 @@ struct ContentView: View, MusicCommandHandling {
         guard wave != nil else { return }
         recordWave(.stopped, by: "app", reason: reason)
         self.wave = nil
+        waveStartState = "idle"
+        test.showOriginal = false
         waveAppCommandAt = nil
         companyWaveTastes = []
         companyWaveCompletions = 0
@@ -5992,24 +6122,38 @@ struct ContentView: View, MusicCommandHandling {
     /// Observe the page's own playback and advance the evidence chain. Called on
     /// every snapshot and on a confirmed natural end.
     private func observeWave(_ sample: MusicSnapshot?) {
-        guard var session = wave, session.isYandex, let sample, sample.songKey != nil else { return }
-        // Only the full page can carry a real Yandex wave; the embedded widget
-        // is never called a wave.
-        guard sample.pageMode == "page" || test.isFullPage else { return }
-        if session.confirmedTransitions >= 1, session.evidence != .sourceConfirmed,
-           sample.actions.contains("nexttrack") {
-            // The player itself can advance, and a real transition was already
-            // confirmed without any local launch: the recommendation source is
-            // now evidenced. This is the only step that names the source.
-            session.evidence = .sourceConfirmed
-            wave = session
-            recordWave(.sourceConfirmed, by: "yandex", reason: "own-next-handler")
-            return
+        guard var session = wave, session.isYandex, let sample,
+              sample.pageMode == "page", test.isFullPage, let document = sample.documentID,
+              stopReason != "pause", stopReason != "stopped" else { return }
+        if waveStartState == "requested" || waveStartState == "play-requested" {
+            if ProcessInfo.processInfo.systemUptime - session.startedAt > 8 {
+                waveStartState = "needs-confirmation"
+            }
         }
-        if session.evidence == .requested,
-           let position = sample.observedPosition, position > 3,
-           sample.mediaIdentity != nil, sample.mediaPaused == false, sample.mediaEnded != true {
-            session.evidence = .firstSound
+        if waveDocument != document || anchorMedia != sample.mediaIdentity {
+            waveDocument = document
+            anchorMedia = sample.mediaIdentity
+            positionAnchor = sample.mediaSeconds
+        }
+        // A generic play handler can resume an unrelated prior song. Dispatch
+        // once, only on a matching seed. Never infer radio from a Next button.
+        if waveStartState == "requested", sample.actions.contains("play"),
+           let title = waveSeedTitle, let artist = waveSeedArtist,
+           sample.track == title, sample.artist == artist, sample.mediaPaused != false,
+           !test.isPlaying, !test.busy, test.ready {
+            waveStartState = "play-requested"
+            test.requestWavePlay(document: document, title: title, artist: artist)
+        }
+        if let failure = sample.mediaPlayOutcome, ["wave-rejected", "NotAllowedError", "NotSupportedError", "AbortError"].contains(failure) {
+            waveStartState = failure
+        }
+        guard sample.songKey != nil, sample.mediaIdentity != nil, sample.mediaPaused == false,
+              sample.mediaSeeking != true, sample.mediaEnded == false,
+              let position = sample.mediaSeconds, let anchor = positionAnchor,
+              position > anchor + 0.25 else { return }
+        waveStartState = sample.mediaVolume == 0 || sample.mediaMuted == true ? "level-blocked" : "position-moving"
+        if session.evidence == .requested {
+            session.evidence = .positionMoving
             wave = session
             recordWave(.seedConfirmed, by: "yandex", reason: "position-moving")
         }
@@ -6021,6 +6165,8 @@ struct ContentView: View, MusicCommandHandling {
     private func noteWaveNaturalEnd() {
         guard var session = wave, session.isYandex else { return }
         let recentApp = waveAppCommandAt.map { ProcessInfo.processInfo.systemUptime - $0 < 15 } ?? false
+        positionAnchor = nil
+        anchorMedia = nil
         session.confirmedTransitions += 1
         if session.evidence != .sourceConfirmed { session.evidence = .transition }
         wave = session
@@ -6048,6 +6194,38 @@ struct ContentView: View, MusicCommandHandling {
         recordWave(.localLaunchBlocked, by: "app", reason: "local-launch")
     }
 
+    private func useStableMode(reason: String) {
+        experimentalWave = false
+        stableReason = reason
+        search.cancelAutomatic()
+        cancelDeferredOrder()
+        if wave != nil {
+            let paused = stopReason == "pause" || stopReason == "stopped"
+            test.stopWavePage()
+            leaveYandexWave(reason: reason)
+            stopReason = paused ? "pause" : "stopped"
+        }
+    }
+
+    private func localSelection(era: String? = nil) {
+        cancelFlowSearch()
+        flow.reset()
+        flow.reopen()
+        trackSeed = nil
+        artistStartPending = false
+        themeRefill = ThemeRefill()
+        activeMusicTheme = nil
+        autoReserve.removeAll()
+        failedAutomaticTracks.removeAll()
+        stopReason = "none"
+        if let era {
+            activeMusicTheme = MusicSelection(kind: .era, label: era, candidates: [])
+            themeRefill.catalogTopic = era
+        }
+        armLaunchBudget(ProcessInfo.processInfo.systemUptime + 17)
+        startFlow()
+    }
+
     private func startFlow() {
         requestFlowPlayback(.start, explicit: true)
     }
@@ -6063,6 +6241,14 @@ struct ContentView: View, MusicCommandHandling {
             return false
         }
         recoveryNotice = nil
+        if !experimentalWave {
+            guard let reference else { return false }
+            stopReason = "none"
+            commitTrackDirection(reference)
+            if test.isPlaying && test.isWidget { refillIfNeeded() }
+            else { openQueueTrack(reference, explicit: true) }
+            return true
+        }
         // If the confirmed seed is already playing on the full Yandex player, the
         // page is kept exactly as it is, so "сначала звучит именно эта песня"
         // holds and Yandex simply continues. Otherwise the seed track page opens.
@@ -6078,6 +6264,7 @@ struct ContentView: View, MusicCommandHandling {
     /// active company; Yandex Music then continues. No model call is made and no
     /// guest identity leaves the device — only a plain music query is searched.
     private func startCompanyWave(initiator: String) {
+        if !experimentalWave { localSelection(); return }
         let excluded = roster.artists(\.excluded)
         let tastes = roster.tasteOrder().filter { !excluded.contains(MusicRecommender.normalize($0)) }
         companyWaveTastes = tastes
@@ -6100,7 +6287,9 @@ struct ContentView: View, MusicCommandHandling {
         }
         let excluded = roster.artists(\.excluded)
         let artist = companyWaveTastes[index]
+        let token = waveGeneration
         search.run(artist, origin: .automatic, onResults: { items in
+            guard self.experimentalWave, self.waveGeneration == token else { return }
             let allowed = items.first { item in
                 guard let reference = item.reference else { return false }
                 return !excluded.contains(MusicRecommender.normalize(item.artist))
@@ -6114,6 +6303,7 @@ struct ContentView: View, MusicCommandHandling {
                                      startURL: "https://music.yandex.ru/")
             }
         }, onFailure: {
+            guard self.experimentalWave, self.waveGeneration == token else { return }
             self.enterYandexWave(.yandexPersonal, initiator: initiator,
                                  startURL: "https://music.yandex.ru/")
         })
@@ -6138,6 +6328,11 @@ struct ContentView: View, MusicCommandHandling {
     /// ordinary search handle them.
     @discardableResult
     private func startEraWave(spoken: String, initiator: String) -> Bool {
+        if !experimentalWave {
+            guard let topic = EraWave.query(for: spoken) else { return false }
+            localSelection(era: topic)
+            return true
+        }
         guard let url = EraWave.searchURL(for: spoken) else { return false }
         cancelDeferredOrder()
         enterYandexWave(.yandexEra, initiator: initiator, seedLabel: EraWave.query(for: spoken),
@@ -6212,7 +6407,7 @@ struct ContentView: View, MusicCommandHandling {
 
     private var waveStatusLine: String {
         guard let wave else { return "Локальный режим +ONE." }
-        return "\(wave.sourceLabel) · поколение \(wave.generation) · переходов \(wave.confirmedTransitions) · локальных запусков \(wave.localLaunches)"
+        return wave.sourceLabel
     }
 
     private func requestFlowPlayback(_ intent: SmartFlow.Intent, explicit: Bool) {
@@ -6414,10 +6609,13 @@ struct ContentView: View, MusicCommandHandling {
     private func applyMusicCommand(_ command: MusicCommand, fromVoice: Bool) -> MusicCommandResult {
         switch command {
         case .play, .playReference, .next, .previous, .startFlow, .resume:
+            waveGeneration += 1
             let end = (fromVoice ? voice.playbackDeadline : nil).map { $0 - 0.25 } ?? (ProcessInfo.processInfo.systemUptime + 17)
             guard end > ProcessInfo.processInfo.systemUptime else { return .unavailable }
             armLaunchBudget(end)
-        case .pause, .stopFlow: launchDeadline = nil
+        case .pause, .stopFlow:
+            waveGeneration += 1
+            launchDeadline = nil
         default: break
         }
         if !fromVoice {
@@ -6589,6 +6787,7 @@ struct ContentView: View, MusicCommandHandling {
                 return .unavailable
             }
         case .wavePersonal:
+            if !experimentalWave { localSelection(); return .pending }
             enterYandexWave(.yandexPersonal, initiator: fromVoice ? "voice" : "personal",
                             startURL: "https://music.yandex.ru/")
         case .waveCompany:
@@ -6599,7 +6798,7 @@ struct ContentView: View, MusicCommandHandling {
             }
         case .leaveWave:
             cancelDeferredOrder()
-            leaveYandexWave(reason: fromVoice ? "voice-return" : "manual-return")
+            useStableMode(reason: fromVoice ? "voice-return" : "manual-return")
         case let .enqueueNext(item):
             placeDeferredOrder(item)
         case .flowStatus:
@@ -7126,7 +7325,13 @@ struct ContentView: View, MusicCommandHandling {
             guard let song = before?.song else { return .failed }
             return preferences.preference(track: before?.reference, song: song, legacyLiked: false) == .disliked ? .confirmed : .failed
         case let .screen(tab): return screen == tab ? .confirmed : .pending
-        case .waveByTrack, .wavePersonal, .waveCompany, .waveEra: return .confirmed
+        case .waveByTrack, .wavePersonal, .waveCompany, .waveEra:
+            if experimentalWave { return wave?.evidence == .sourceConfirmed ? .confirmed : .pending }
+            guard test.isPlaying, test.isWidget, test.snapshot?.mediaPaused == false,
+                  test.snapshot?.mediaMuted == false, (test.snapshot?.mediaVolume ?? 0) > 0,
+                  test.snapshotSequence > (before?.snapshotSequence ?? 0) else { return .pending }
+            if case .waveByTrack = command { return trackSeed != nil ? .confirmed : .pending }
+            return test.snapshot?.songKey != before?.song ? .confirmed : .pending
         case .leaveWave: return .confirmed
         case .enqueueNext: return .confirmed
         default: return .unavailable
@@ -7299,6 +7504,14 @@ struct ContentView: View, MusicCommandHandling {
                 }
                 guard let query = themeRefill.next() else {
                     if autoReserve.isEmpty {
+                        if trackSeed != nil || activeMusicTheme?.kind == .era {
+                            activeMusicTheme = nil
+                            trackSeed = nil
+                            themeTask = nil
+                            flow.reopen()
+                            discoverReserve()
+                            return
+                        }
                         flowReason = "theme-exhausted"
                         if flow.intent != nil { flow.exhaust() }
                     }
@@ -7333,6 +7546,7 @@ struct ContentView: View, MusicCommandHandling {
                     let used = Set(excludedReferences.map(\.trackID))
                     let backlog = (trackSeed == nil ? [] : themeRefill.verifiedBacklog) + accepted
                     themeRefill.verifiedBacklog = Array(backlog.filter { !used.contains($0.trackID) }.prefix(40))
+                    if case .topic = query { themeRefill.remember(accepted, favorites: companyArtists) }
                     if case .candidate = query, activeMusicTheme?.kind != .artist {
                         themeRefill.remember(accepted, favorites: companyArtists)
                     }
@@ -8380,6 +8594,18 @@ struct ContentView: View, MusicCommandHandling {
                     .foregroundStyle(amber)
                     .accessibilityIdentifier("wave.source")
             }
+            if test.snapshot?.mediaVolume == 0, test.snapshot?.mediaMuted == false,
+               test.snapshot?.mediaPaused == false, stopReason != "pause", stopReason != "stopped" {
+                Button("Восстановить звук") { test.repairLevel() }
+                    .accessibilityIdentifier("music.repair")
+            }
+            if wave != nil && waveStartState != "position-moving" && stopReason != "pause" && stopReason != "stopped" {
+                Button("Подтвердить запуск в Яндексе") { test.showOriginal = true }
+                Button("Стабильный режим") {
+                    useStableMode(reason: "wave-unconfirmed")
+                    localSelection()
+                }
+            }
             if let recoveryNotice {
                 Text(recoveryNotice)
                     .font(.caption)
@@ -8576,26 +8802,34 @@ struct ContentView: View, MusicCommandHandling {
                     retryLyrics += 1
                 }
                 diagnosticExportSection
-                Section("Волна Яндекса") {
+                Section("Музыкальный режим") {
+                    Picker("Режим", selection: Binding(get: { experimentalWave }, set: { value in
+                        if value { experimentalWave = true }
+                        else { useStableMode(reason: "settings") }
+                    })) {
+                        Text("Стабильный").tag(false)
+                        Text("Яндекс Волна · эксперимент").tag(true)
+                    }
+                    .accessibilityIdentifier("music.mode")
                     Text(waveStatusLine)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button("Волна по текущей песне") {
+                    Button(experimentalWave ? "Волна по текущей песне" : "Подборка по текущей песне") {
                         showsMusicPanel = false
                         perform(.waveByTrack)
                     }
                     .accessibilityIdentifier("wave.byTrack")
-                    Button("Моя волна") {
+                    Button(experimentalWave ? "Моя волна" : "Моя подборка") {
                         showsMusicPanel = false
                         perform(.wavePersonal)
                     }
                     .accessibilityIdentifier("wave.personal")
-                    Button("Волна компании") {
+                    Button(experimentalWave ? "Волна компании" : "Подборка компании") {
                         showsMusicPanel = false
                         perform(.waveCompany)
                     }
                     .accessibilityIdentifier("wave.company")
-                    Button("Волна по эпохе (90-е)") {
+                    Button(experimentalWave ? "Волна по эпохе (90-е)" : "Подборка 90-х") {
                         showsMusicPanel = false
                         perform(.waveEra("музыка 90-х"))
                     }
@@ -8988,11 +9222,14 @@ struct ContentView: View, MusicCommandHandling {
                             completedSongs: test.completedSongs, launchFailures: flow.launchFailures,
                             navigationPending: queueNavigation.pending != nil, sessionTrace: test.sessionTrace,
                             sessionStarts: test.sessionStarts, sessionFailures: test.sessionFailures,
-                            waveOwner: wave?.owner.rawValue, waveSource: wave?.sourceLabel,
+                            waveOwner: wave?.owner.rawValue ?? "local", waveSource: wave?.sourceLabel,
                             waveEvidence: wave?.evidence.rawValue, waveGeneration: wave?.generation,
                             waveSeed: wave?.seedLabel, waveLocalLaunches: wave?.localLaunches,
                             waveTransitions: wave?.confirmedTransitions,
-                            waveTrace: waveTrace.isEmpty ? nil : waveTrace),
+                            waveTrace: waveTrace.isEmpty ? nil : waveTrace,
+                            stableReason: experimentalWave ? nil : stableReason,
+                            autoplay: waveStartState, metadataPresent: test.snapshot?.songKey != nil,
+                            audibility: "physical-check"),
             router: .init(aiSettings.sessionUsage), completedGames: gamesFinished, wake: timeline.counters,
             session: timeline.session, events: timeline.events, evening: eveningReport)
     }

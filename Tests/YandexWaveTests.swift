@@ -34,21 +34,29 @@ final class YandexWaveTests: XCTestCase {
     func testAnUnprovenSourceIsNeverCalledAWave() {
         var wave = session(.yandexTrack)
         XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · источник не подтверждён")
-        wave.evidence = .firstSound
+        wave.evidence = .positionMoving
         XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · источник не подтверждён")
         wave.evidence = .transition
-        XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · волна по треку")
+        XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · источник не подтверждён")
         wave.evidence = .sourceConfirmed
         XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · волна по треку")
     }
 
-    func testAConfirmedTransitionIsTheStepThatNamesTheSource() {
+    func testTransitionAloneCannotIdentifyTheSource() {
         var wave = session(.yandexPersonal)
         XCTAssertEqual(wave.evidence, .requested)
         XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · источник не подтверждён")
         wave.confirmedTransitions += 1
         wave.evidence = .transition
-        XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · моя волна")
+        XCTAssertEqual(wave.sourceLabel, "Яндекс Музыка · источник не подтверждён")
+    }
+
+    func testStableEraUsesOneTopicBeforeArtistRefill() {
+        var reserve = ThemeRefill()
+        reserve.catalogTopic = "музыка 90-х"
+        XCTAssertTrue(reserve.hasWork)
+        XCTAssertEqual(reserve.next()?.text, "музыка 90-х")
+        XCTAssertNil(reserve.next())
     }
 
     func testOnlyTheNewestGenerationMayMutateTheWave() {

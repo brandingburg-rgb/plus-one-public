@@ -4,22 +4,25 @@ struct ThemeRefill {
     enum Query {
         case candidate(MusicSelection.Candidate)
         case artist(String)
+        case topic(String)
 
         var text: String {
             switch self {
             case let .candidate(candidate): return candidate.query
-            case let .artist(name): return name
+            case let .artist(name), let .topic(name): return name
             }
         }
 
         func confirmed(in tracks: [CatalogTrack]) -> [CatalogTrack] {
             switch self {
             case let .candidate(candidate): return ThemeRefill.match(candidate, in: tracks).map { [$0] } ?? []
+            case .topic: return tracks
             case let .artist(name): return tracks.filter { $0.matchesArtist(name) }
             }
         }
     }
 
+    var catalogTopic: String?
     var pending: [MusicSelection.Candidate] = []
     var verifiedBacklog: [CatalogTrack] = []
     private(set) var artists: [String] = []
@@ -32,7 +35,7 @@ struct ThemeRefill {
     }
 
     var hasWork: Bool {
-        !verifiedBacklog.isEmpty || !pending.isEmpty ||
+        catalogTopic != nil || !verifiedBacklog.isEmpty || !pending.isEmpty ||
             !nextGeneration.isEmpty || artists.contains { !searched.contains(VoiceIntentParser.normalize($0)) }
     }
 
@@ -94,6 +97,7 @@ struct ThemeRefill {
     }
 
     mutating func next() -> Query? {
+        if let topic = catalogTopic { catalogTopic = nil; return .topic(topic) }
         if !pending.isEmpty { return .candidate(pending.removeFirst()) }
         if let direction = nextGeneration.first {
             nextGeneration.removeFirst()

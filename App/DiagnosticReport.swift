@@ -172,6 +172,8 @@ struct PlayerTrace: Encodable {
     let route: DiagnosticTimeline.Route
     let systemVolume: Float
     let webState: Int
+    var mediaCount: Int? = nil
+    var duckReason: String? = nil
 }
 
 /// Build 31 (P0): one honest step of a real Yandex wave. It never contains a
@@ -274,6 +276,10 @@ struct DiagnosticReport: Encodable {
         var waveLocalLaunches: Int? = nil
         var waveTransitions: Int? = nil
         var waveTrace: [WaveTrace]? = nil
+        var stableReason: String? = nil
+        var autoplay: String? = nil
+        var metadataPresent: Bool? = nil
+        var audibility: String? = nil
     }
 
     let schema = 1

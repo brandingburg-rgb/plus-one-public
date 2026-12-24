@@ -486,3 +486,58 @@ test('quiz leases switch absolute levels, including across tracks and interrupti
     assert.ok(Math.abs(b.volume - 0.8) < 1e-5);
     assert.equal(b.paused,true);
 });
+
+for (const path of ['/','/iframe/album/1/track/2']) {
+ test('live readback, document-bound repair and silent standby '+path, () => {
+    const {run,send,MediaElement,elapse}=player(path);
+    const make=volume=>Object.assign(new MediaElement(),{volume,paused:false,ended:false,muted:false,readyState:4,currentTime:1,seeking:false});
+    const a=make(.72), b=make(0);
+    send('playing',a); run('duck-begin',[1,10]); elapse(320);
+    run('duck-end',1); elapse(550);
+    a.volume=0;
+    assert.equal(run('inspect').ducking.readback,0);
+    const old=run('voice-sample');
+    send('playing',b); b.currentTime++;
+    const now=run('voice-sample');
+    assert.equal(run('inspect').mediaCount,2);
+    run('repair-level',[old.media,old.document]); run('repair-level',[now.media,'other']);
+    assert.equal(b.volume,0);
+    b.paused=true; run('repair-level',[now.media,now.document]); assert.equal(b.volume,0);
+    b.paused=false; run('repair-level',[now.media,now.document]);
+    assert.equal(b.volume,1); assert.equal(a.volume,0);
+ });
+ test('zero cannot become a voice baseline and old fade cannot write new source '+path,()=>{
+    const {run,send,MediaElement,elapse}=player(path);
+    const a=Object.assign(new MediaElement(),{volume:.8}), b=Object.assign(new MediaElement(),{volume:.64});
+    send('playing',a); run('duck-begin',[1,10]); elapse(400); a.volume=0; elapse(200);
+    run('duck-end',1); elapse(550); assert.ok(Math.abs(a.volume-.8)<1e-6);
+    run('duck-begin',[2,10]); elapse(400); run('duck-end',2); elapse(50);
+    send('playing',b); elapse(600); assert.equal(b.volume,.64); assert.equal(a.volume,.8);
+ });
+}
+
+test('silent auxiliary playing event cannot steal an advancing main source',()=>{
+    const {run,send,MediaElement,elapse}=player('/');
+    const make=volume=>Object.assign(new MediaElement(),{currentTime:4,volume,paused:false,ended:false,readyState:4,muted:false});
+    const a=make(.8), b=make(0);
+    send('playing',a); const id=run('inspect').mediaIdentity;
+    send('playing',b); a.currentTime++;
+    assert.equal(run('inspect').mediaIdentity,id);
+    run('duck-begin',[1,10]); elapse(350); assert.ok(Math.abs(a.volume-.08)<1e-6);
+    run('duck-end',1); elapse(600);
+    assert.equal(a.volume,.8); assert.equal(b.volume,0);
+});
+
+test('wave play only dispatches for a matching document, title and artist on the full player',()=>{
+    for(const path of ['/', '/iframe/album/1/track/2']) {
+        const {media,run}=player(path);
+        let plays=0;
+        media.playbackState='paused';
+        media.setActionHandler('play',()=>{plays++});
+        const doc=run('voice-sample').document;
+        for(const args of [['old','Track A','Test Artist'],[doc,'Track B','Test Artist'],[doc,'Track A','other']])
+            assert.equal(run('wave-play',args),'blocked');
+        run('wave-play',[doc,'Track A','Test Artist']);
+        assert.equal(plays,path==='/'?1:0);
+    }
+});
