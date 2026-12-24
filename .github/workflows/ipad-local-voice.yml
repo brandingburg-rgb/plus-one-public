@@ -46,7 +46,7 @@ concurrency:
 
 jobs:
   local-voice:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 75
     env:
       SHERPA_ZIP_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v1.13.6-ios-static.xcframework.zip
