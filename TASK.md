@@ -1,3 +1,9 @@
+## 11.0.5 Build 32 · 24.12.2026 · Apple Silicon · BLOCKED
+
+Ветка feature/v11.0.5-build32, тег ci/local-voice-build32-arm64, коммит c506dc4a2e9280639293f8aa06254fd4a3be5174. Изменён только workflow личной сборки. git diff --exit-code 62bafdd -- App Tests UITests scripts PlusOne.xcodeproj вернул 0. Предыдущие 95 локальных проверок относятся к тому же коду.
+
+Единственный согласованный [дополнительный запуск 51581920954](https://github.com/brandingburg-rgb/plus-one-public/actions/runs/51581920954) на macos-15 завершён. gh api для jobs, check-runs/159425828201/annotations и artifacts подтвердил отмену до выделения машины, нехватку мощности ARM64 и 0 артефактов. Xcode, XCTest, IPA, SHA-256 и голос Дмитрия в Build 32 не проверены. Security Gate OPEN. Лимит запусков исчерпан. После восстановления доступности и отдельного разрешения можно повторить этот запуск на том же SHA без изменений кода и новых тегов.
+
 ## 11.0.5 Build 32 · feature/v11.0.5-build32 · код 62bafdd
 
 База ef41802 включает PcmLevel 6e6be1e. Рабочая копия .build/stage-public. Версия обновлена в проекте и личном Release. node --test Tests/media-bridge.test.mjs до исправлений дал 31 PASS и 4 FAIL. После исправлений node --test Tests/*.test.mjs дал 95 PASS, 0 FAIL. git diff --cached --check без ошибок. Swift/XCTest, Xcode, IPA, Дмитрий, Bluetooth и звук на iPad NOT VERIFIED. Security Gate OPEN.
