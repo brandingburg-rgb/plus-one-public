@@ -1,3 +1,13 @@
+## 25.12.2026 · 11.0.6 Build 33 · P0–P4 аудио/голос/разнообразие + полностью автоматическая доставка IPA
+
+Ветка `feature/v11.0.6-build33`: код P0–P4 — `a981968`, тестовая правка UI-контракта — `9ee6b79`. Версия проекта 11.0.6 (33). Первый прогон бесплатного Codemagic `mac_mini_m2` через REST API v3: build `6b2e33d32ec2fb6a1d44be47`, Xcode 26.3 (17C529), `finished` за ~16 мин.
+
+P0 (первопричина «музыка останавливается»): удалён фолбэк `pauseMusicForVoice()` — голосовой ход только приглушает музыку, никогда не ставит её на паузу; Play для «распаузы» больше не нужен; пауза пользователя остаётся у транспорта. Подтверждено на симуляторе (UI-кейс сменил pass→fail, т.к. музыка больше не паузится). P1: голосовое приглушение 5 % (квиз 10 %), громкость Дмитрия `targetRMS` 0.10→0.16 с пиковым потолком 0.97. P2: окно дослушивания после ответа 3.5 c. P3: `minArtistGap 6` (≥5 треков между повторами артиста). P4: Node `Tests/` — 99 PASS / 0 FAIL; 6 новых XCTest зелёные на симуляторе; диагностика приглушения различает `ducking` и `none fallbackReason=…`. P5: `scripts/fetch-ipa.ps1` ведёт полный цикл Codemagic API v3 (start/adopt → poll → download → decrypt → package → verify → reveal); по итогам живого прогона исправлены `page_size` ≤ 100, распаковка агрегата `*_artifacts.zip` и порядок режима `-EncFile`.
+
+CI: Release-шаг — **BUILD SUCCEEDED**, шифрование/удаление открытого ZIP/публикация — success; симуляторные проверки (best-effort) — юнит-цель **299 тестов / 0 провалов**, UI-набор 22 теста / 4 провала в двух кейсах (`testBuild26Review` — пре-существующий флаки, тот же в прогоне 22.12.2026; `testVoiceCancellationRestoresOnlyTheTrackItPaused` — проверял старое pause-поведение, переписан по новому контракту и не перепроверен).
+
+IPA: `artifacts/windows/PlusOne-iPadOS-v11.0.6-unsigned.ipa`, 91 736 516 байт, SHA-256 `ECA5DA3A219E511FF0119A53440C1C2584DE348207F64497550AE94AF48A591F`, выделен в Проводнике. Расшифрованный `PlusOne-Release.zip` = CI (`BDA552DA…`) побайтово. Дмитрий внутри (утверждённая `ru_RU-dmitri-medium.onnx`, 63 149 192 байта). НЕ ПРОВЕРЕНО: живой звук и уровни на физическом iPad, Bluetooth, обновлённый UI-кейс. Security Gate OPEN. Merge/Release не выполнялись.
+
 ## 11.0.5 Build 32 · 24.12.2026 · Apple Silicon · BLOCKED
 
 Ветка feature/v11.0.5-build32, тег ci/local-voice-build32-arm64, коммит c506dc4a2e9280639293f8aa06254fd4a3be5174. Изменён только workflow личной сборки. git diff --exit-code 62bafdd -- App Tests UITests scripts PlusOne.xcodeproj вернул 0. Предыдущие 95 локальных проверок относятся к тому же коду.
