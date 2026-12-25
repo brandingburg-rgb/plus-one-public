@@ -520,6 +520,18 @@ final class VoiceSessionCoordinator: ObservableObject {
         if let diagnosticDefaults { diagnosticTimeline.save(to: diagnosticDefaults) }
     }
     var followUpSeconds = 10
+    /// P2 (Build 33): the hard ceiling on the post-answer listening window.
+    /// After Дмитрий finishes an answer +ONE keeps the microphone ready for at
+    /// most this long; a reply that begins inside the window is waited out, and
+    /// silence closes the follow-up and restores the music.
+    static let followUpWindowSeconds: Double = 3.5
+
+    /// The effective follow-up window: the person's own setting, capped by the
+    /// 3.5 s ceiling and by whatever is left of the conversation. Pure so the
+    /// rule is unit-tested without a device.
+    static func followUpWindow(userSeconds: Int, remainingConversation: Double) -> Double {
+        min(Double(userSeconds), followUpWindowSeconds, remainingConversation)
+    }
     var disableParty: (() -> Void)?
     private var conversation = ConversationContext()
     private var followUp = ConversationWindow()
@@ -827,7 +839,8 @@ final class VoiceSessionCoordinator: ObservableObject {
                 let now = ProcessInfo.processInfo.systemUptime
                 if self.awaitingContinuation, now < self.conversationDeadline {
                     self.awaitingContinuation = false
-                    self.followUp.idleSeconds = min(Double(self.followUpSeconds), self.conversationDeadline - now)
+                    self.followUp.idleSeconds = Self.followUpWindow(userSeconds: self.followUpSeconds,
+                                                                    remainingConversation: self.conversationDeadline - now)
                     self.followUp.open(.followUp, now: now)
                     self.partyCapture = .followUp
                     self.note("followUpReady expiresInMs=\(Int(self.followUp.idleSeconds * 1000))")
@@ -2170,7 +2183,7 @@ final class VoiceSessionCoordinator: ObservableObject {
                 $0.generation == live.generation && $0.revision == live.revision && $0.reference == live.reference &&
                 $0.song == song && $0.mediaIdentity == live.mediaIdentity && $0.transport == live.transport && $0.playing
             } ?? false
-            let playing = live.playing || (wasPlaying && !live.userPaused && diagnostics.ducking.hasPrefix("duckingMode=temporaryPause"))
+            let playing = live.playing || (wasPlaying && !live.userPaused && diagnostics.ducking.hasPrefix("duckingMode=none"))
             return playing ? "Сейчас играет: \(song.artist), \(song.title)" : "На паузе: \(song.artist), \(song.title)"
         }
         guard let result = router?.perform(.status), case let .status(track?, playing, _) = result else {

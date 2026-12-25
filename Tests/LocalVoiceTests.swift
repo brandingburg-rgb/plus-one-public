@@ -165,6 +165,18 @@ final class LocalVoiceTests: XCTestCase {
         XCTAssertLessThanOrEqual(PcmLevel.peak(PcmLevel.aligned(loud)), PcmLevel.ceiling)
     }
 
+    /// P1 (Build 33): the target loudness is raised above Build 32's 0.10 while
+    /// the peak ceiling still bounds every phrase.
+    func testPcmLevelTargetIsRaisedAboveTheBuild32Value() {
+        XCTAssertEqual(PcmLevel.targetRMS, 0.16)
+        // A mid-level phrase (RMS 0.05) is raised toward the new target without
+        // ever exceeding the ceiling.
+        let mid = (0..<400).map { $0 % 2 == 0 ? Float(0.05) : Float(-0.05) }
+        let raised = PcmLevel.aligned(mid)
+        XCTAssertGreaterThan(PcmLevel.rms(raised), PcmLevel.rms(mid))
+        XCTAssertLessThanOrEqual(PcmLevel.peak(raised), PcmLevel.ceiling)
+    }
+
     func testPcmLevelCeilingWinsOverTargetOnTransients() throws {
         // A phrase whose RMS is quiet but which carries a loud transient must not
         // clip: the ceiling constrains the gain below the target gain.

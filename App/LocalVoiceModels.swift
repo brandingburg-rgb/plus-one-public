@@ -206,8 +206,10 @@ enum WaveWriter {
 /// and caps the result at a peak ceiling (so nothing clips). Pure, so the
 /// policy is covered without a model or a device.
 enum PcmLevel {
-    /// The RMS a spoken phrase is aimed at, linear full scale (~ -20 dBFS).
-    static let targetRMS: Float = 0.10
+    /// The RMS a spoken phrase is aimed at, linear full scale (~ -16 dBFS).
+    /// P1 (Build 33): raised from 0.10 so Дмитрий is clearly louder than in
+    /// Build 32 while the peak ceiling below still forbids any clipping.
+    static let targetRMS: Float = 0.16
     /// The most a quiet phrase may be raised (~ +12 dB); beyond it we would be
     /// lifting noise rather than speech.
     static let maxGain: Float = 4.0

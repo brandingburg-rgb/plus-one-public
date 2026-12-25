@@ -799,6 +799,67 @@ final class SmartMusicFlowTests: XCTestCase {
         }
     }
 
+    /// P3 §3: with enough distinct artists a reserve must space each artist so at
+    /// least five other tracks separate two tracks by the same artist.
+    func testRecommenderSpacesArtistRepeatsByFiveOtherTracks() {
+        var candidates: [CatalogTrack] = []
+        var id: UInt64 = 1
+        for artist in ["Artist A", "Artist B", "Artist C", "Artist D",
+                       "Artist E", "Artist F", "Artist G", "Artist H"] {
+            for song in 1...2 {
+                candidates.append(track(9, id, "\(artist) Song \(song)", artist))
+                id += 1
+            }
+        }
+        let picks = MusicRecommender.recommend(
+            from: candidates, excluding: [], recentArtists: [], favoriteArtists: [], limit: 10
+        )
+        XCTAssertEqual(picks.count, 10)
+        var firstUse: [String: Int] = [:]
+        for (index, pick) in picks.enumerated() {
+            if let previous = firstUse[pick.artist] {
+                XCTAssertGreaterThanOrEqual(index - previous, MusicRecommender.minArtistGap,
+                                            "at least five other tracks must separate \(pick.artist)")
+            } else {
+                firstUse[pick.artist] = index
+            }
+        }
+    }
+
+    /// P3 §3: a pool too small for the spacing must still fill the queue instead
+    /// of stalling or returning nothing.
+    func testRecommenderStillFillsATinySingleArtistPool() {
+        let candidates = (1...3).map { track(9, UInt64($0), "Title \($0)", "Only Artist") }
+        let picks = MusicRecommender.recommend(
+            from: candidates, excluding: [], recentArtists: [], favoriteArtists: [], limit: 3
+        )
+        XCTAssertEqual(picks.count, 3)
+    }
+
+    /// P3 §3: an explicit artist request is a manual choice that overrides the
+    /// diversity pass, so every track of the named artist stays available.
+    func testExplicitArtistRequestOverridesDiversity() {
+        let candidates = (1...4).map { track(9, UInt64($0), "Song \($0)", "Same Artist") }
+        let picks = MusicRecommender.recommend(
+            from: candidates, excluding: [], recentArtists: [], favoriteArtists: [],
+            limit: 4, queryArtist: "Same Artist"
+        )
+        XCTAssertEqual(picks.count, 4)
+    }
+
+    /// P3 §3: a track already played this evening is excluded from an automatic
+    /// reserve, so the same song does not return unless the person asks for it.
+    func testEveningPlayedTrackIsNotRecommendedAgain() {
+        let played = track(9, 1, "Played", "Artist A")
+        let fresh = track(9, 2, "Fresh", "Artist B")
+        let reference = YandexTrackReference("https://music.yandex.ru/album/9/track/1")!
+        let picks = MusicRecommender.recommend(
+            from: [played, fresh], excluding: [reference],
+            recentArtists: [], favoriteArtists: [], limit: 2
+        )
+        XCTAssertEqual(picks.map(\.id), ["9:2"])
+    }
+
     func testRecommenderCountsGuestTasteInScoring() {
         var candidates = (1...4).map { track(9, UInt64($0), "Title \($0)", "Artist \($0)") }
         candidates.reverse()  // catalog order alone would not surface Artist 3

@@ -264,6 +264,11 @@ struct MusicRecommender {
     /// artist request still finds these artists. Normalized for comparison.
     static let defaultBlockedArtists: Set<String> = ["imagine dragons"]
 
+    /// P3: the fewest positions between two tracks by the same primary artist in
+    /// an automatic reserve. Six means at least five other tracks in between. It
+    /// relaxes step by step when the pool is too small, so it never stalls.
+    static let minArtistGap = 6
+
     /// Titles that usually mean an instrumental, a karaoke track or a cover.
     private static let unwantedTitleMarkers = [
         "инструментал", "instrumental", "караоке", "karaoke", "минус",
@@ -400,18 +405,30 @@ struct MusicRecommender {
         // order without the diversity pass, so every track of that artist stays.
         if queryArtist != nil { return Array(remaining.prefix(limit)) }
 
-        // Stage 3: re-rank by primary credited artist. Each round takes the
-        // artist seen least often so far, and among those the one used longest
-        // ago, never repeating the artist that just played while an alternative
-        // exists. With a large enough pool this yields 4+ distinct artists in 10.
+        // Stage 3: re-rank by primary credited artist.
+        //   * never repeat the artist that just played while an alternative exists;
+        //   * spread artists so at least `minArtistGap - 1` other tracks separate
+        //     two tracks by the same artist (target 5 in between) when the pool
+        //     allows it;
+        //   * if the pool is too small the spacing relaxes step by step — the
+        //     queue is never left empty and the loop always terminates.
         var selected: [CatalogTrack] = []
         var counts: [String: Int] = [:]
         var lastUsed: [String: Int] = [:]
         var lastArtist = recentArtists.first.map(normalize)
+        func spaced(_ artist: String) -> Bool {
+            guard let used = lastUsed[artist] else { return true }
+            return selected.count - used >= MusicRecommender.minArtistGap
+        }
         while !remaining.isEmpty && selected.count < limit {
             let position = selected.count
             let alternatives = remaining.indices.filter { primaryArtist(remaining[$0]) != lastArtist }
-            let indices = alternatives.isEmpty ? Array(remaining.indices) : alternatives
+            // Relax in stages: prefer artists that respect the spacing, then any
+            // non-consecutive artist, and only then the artist that just played
+            // when it is the only one left.
+            var indices = alternatives.isEmpty ? Array(remaining.indices) : alternatives
+            let spacedIndices = indices.filter { spaced(primaryArtist(remaining[$0])) }
+            if !spacedIndices.isEmpty { indices = spacedIndices }
             let index = indices.min { lhs, rhs in
                 let left = primaryArtist(remaining[lhs])
                 let right = primaryArtist(remaining[rhs])
@@ -2186,7 +2203,7 @@ final class OneMusicLoginTest:
 
       function musicDucking(action, argument) {
         if (action === 'begin' && (!Array.isArray(argument) || argument.length !== 2 ||
-            !Number.isInteger(argument[1]) || argument[1] < 10 || argument[1] > 40 ||
+            !Number.isInteger(argument[1]) || argument[1] < 5 || argument[1] > 40 ||
             argument[1] % 5 !== 0)) return { status: 'invalid-factor' };
         const lease = action === 'begin' ? argument[0] : argument;
         if (!Number.isSafeInteger(lease) || lease < duckLease ||
@@ -5639,7 +5656,9 @@ struct ContentView: View, MusicCommandHandling {
     @State private var lastDuckingEvent = ""
     @AppStorage("plusone.experimentalMusicDucking") private var experimentalMusicDucking = true
     @AppStorage("plusone.persistentAudioSession") private var persistentAudioSession = true
-    private let musicDuckingPercent = 10
+    /// P1: the music level held during a voice interaction — 5% of the person's
+    /// own chosen music volume. The quiz keeps its own 10% (QuizLevel.target).
+    private let musicDuckingPercent = 5
     @State private var skipDislikedAfterVoice = false
     @State private var voiceRecovering = false
     @State private var voiceRecoveryOwner: UUID?
@@ -7001,7 +7020,9 @@ struct ContentView: View, MusicCommandHandling {
             return "duckingMode=ducking owner=quiz"
         }
         guard experimentalMusicDucking else {
-            return "duckingMode=temporaryPause fallbackReason=disabled \(pauseMusicForVoice())"
+            // P0: with ducking switched off +ONE still never stops the music for
+            // a voice turn — the turn runs with the music left playing.
+            return "duckingMode=none fallbackReason=disabled music=playing"
         }
         let wasPlaying = test.isPlaying
         let percent = musicDuckingPercent
@@ -7030,7 +7051,9 @@ struct ContentView: View, MusicCommandHandling {
         duckingLease = nil
         _ = await test.ducking("clear", lease: lease)
         guard duckingTurn == turn else { return "stale" }
-        return "duckingMode=temporaryPause fallbackReason=\(report?.status ?? "bridge-unavailable") \(pauseMusicForVoice())"
+        // P0: a source that rejects volume control must never stop the music.
+        // The turn continues with the music playing; the failure is recorded.
+        return "duckingMode=none fallbackReason=\(report?.status ?? "bridge-unavailable") music=playing"
     }
 
     private func endMusicDucking(_ turn: UUID, allowResume: Bool, reason: String, continuity: VoicePlaybackEvidence?) {
@@ -7162,20 +7185,17 @@ struct ContentView: View, MusicCommandHandling {
         Task { @MainActor in
             _ = await test.ducking("clear", lease: lease)
             guard duckingTurn == turn else { return }
-            let fallback = "duckingMode=temporaryPause fallbackReason=source-rejected \(pauseMusicForVoice())"
+            // P0: the new source rejected volume control, but the music is never
+            // paused for a voice turn. It keeps playing while the turn runs.
+            let fallback = "duckingMode=none fallbackReason=source-rejected music=playing"
             voice.noteDucking(turn: turn, fallback, fallback: fallback)
         }
     }
 
-    private func pauseMusicForVoice() -> String {
-        voicePause = nil
-        let before = voicePlaybackEvidence
-        guard before.playing, test.ready, !test.busy else { return "none" }
-        test.togglePlayback(playing: false)
-        voicePause = VoiceMusicPause(before: before, transport: transportRevision)
-        return "temporary-pause-requested"
-    }
-
+    /// P0: the music is never paused for a voice turn any more, so there is no
+    /// owned pause to restart and this path is a safe no-op that never issues a
+    /// Play command. It is kept for the explicit pause the person requested
+    /// themselves, which the transport already owns and restores.
     private func resumeMusicAfterVoice(_ allowResume: Bool) {
         let pause = voicePause
         voicePause = nil

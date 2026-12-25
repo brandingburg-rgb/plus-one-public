@@ -187,6 +187,58 @@ test('an invalid percentage never acquires the ducking lease', () => {
     assert.equal(run('duck-begin', [1, 20]).status, 'no-element');
 });
 
+test('P0: the voice ducking path never pauses, plays or seeks the music element', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const element = Object.assign(new MediaElement(), { volume: 1, paused: false, currentTime: 12 });
+    let plays = 0, pauses = 0;
+    element.play = () => { plays += 1; return Promise.resolve(); };
+    element.pause = () => { pauses += 1; };
+    send('playing', element);
+    assert.equal(run('duck-begin', [1, 5]).status, 'fading-down');
+    elapse(400);
+    assert.equal(element.paused, false);
+    assert.equal(run('duck-end', 1).status, 'fading-up');
+    elapse(600);
+    assert.equal(element.paused, false);
+    assert.equal(plays, 0, 'ducking must never request Play');
+    assert.equal(pauses, 0, 'ducking must never request Pause');
+    assert.equal(element.currentTime, 12, 'ducking must never seek');
+});
+
+test('P1: the 5% voice ducking factor is accepted and reaches 5% of the baseline', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const element = Object.assign(new MediaElement(), { volume: 1, paused: false });
+    send('playing', element);
+    assert.equal(run('duck-begin', [1, 5]).status, 'fading-down');
+    elapse(350);
+    assert.ok(Math.abs(element.volume - 0.05) < 1e-6);
+    assert.equal(run('duck-end', 1).status, 'fading-up');
+    elapse(525);
+    assert.ok(Math.abs(element.volume - 1) < 1e-6);
+    assert.equal(run('duck-report', 1).status, 'restored');
+});
+
+test('P1: factors outside 5..40 step 5 are still rejected', () => {
+    const { run } = player();
+    for (const percent of [0, 4, 6, 14, 45, 100, 3.5]) {
+        assert.equal(run('duck-begin', [1, percent]).status, 'invalid-factor');
+    }
+});
+
+test('P0: a rejected volume source reports unsupported but never pauses the music', () => {
+    const { run, MediaElement, send, elapse } = player();
+    const element = Object.assign(new MediaElement(), { paused: false, currentTime: 7 });
+    let pauses = 0;
+    element.pause = () => { pauses += 1; };
+    Object.defineProperty(element, 'volume', { get: () => 1, set: () => {} });
+    send('playing', element);
+    assert.equal(run('duck-begin', [1, 5]).status, 'unsupported');
+    elapse(600);
+    assert.equal(element.paused, false);
+    assert.equal(pauses, 0);
+    assert.equal(element.currentTime, 7);
+});
+
 test('completion requires a trusted natural end for the same media and track', () => {
     const { media, run, MediaElement, elapse, send } = player();
     const element = Object.assign(new MediaElement(), { duration: 120, currentTime: 120, ended: true });

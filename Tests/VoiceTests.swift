@@ -500,6 +500,16 @@ final class VoiceCoordinatorTests: XCTestCase {
         system.synthesis.finishNow()
     }
 
+    /// P2 (Build 33): the post-answer listening window is capped at 3.5 s, while
+    /// a shorter person setting is honoured and the remaining conversation time
+    /// is never exceeded.
+    func testFollowUpWindowIsCappedAtThreePointFiveSeconds() {
+        XCTAssertEqual(VoiceSessionCoordinator.followUpWindowSeconds, 3.5)
+        XCTAssertEqual(VoiceSessionCoordinator.followUpWindow(userSeconds: 10, remainingConversation: 600), 3.5)
+        XCTAssertEqual(VoiceSessionCoordinator.followUpWindow(userSeconds: 1, remainingConversation: 600), 1)
+        XCTAssertEqual(VoiceSessionCoordinator.followUpWindow(userSeconds: 20, remainingConversation: 2), 2)
+    }
+
     func testLoadingNeverReportsPreviousTrack() async {
         let system = makeSystem(phrases: ["Что сейчас играет?"])
         system.router.observedPlayback = VoicePlaybackEvidence(song: SongKey(title: "Changes", artist: "2Pac", durationSeconds: 260), generation: 2, playing: true, confirmedMetadata: false)

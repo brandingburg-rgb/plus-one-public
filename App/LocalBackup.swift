@@ -55,7 +55,7 @@ struct LocalBackup: Codable, Equatable {
         guard schema == 1 else { throw Invalid.schema }
         if let personality { guard (0...100).contains(personality.initiative) else { throw Invalid.data } }
         guard queue.count <= 300, favorites.count <= 500, dislikes.count <= 500,
-              (10...40).contains(duckingPercent), duckingPercent.isMultiple(of: 5),
+              (5...40).contains(duckingPercent), duckingPercent.isMultiple(of: 5),
               [5, 10, 15, 20].contains(followUpSeconds), (0...100_000).contains(gamesFinished),
               dislikes.allSatisfy({ $0 > 0 }),
               (queue + favorites).allSatisfy({ $0.utf8.count <= 120 && YandexTrackReference($0)?.shareLink == $0 })

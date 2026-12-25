@@ -542,11 +542,11 @@
       buildSettings = {
         CODE_SIGN_STYLE = Automatic;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-        CURRENT_PROJECT_VERSION = 32;
+        CURRENT_PROJECT_VERSION = 33;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = App/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        MARKETING_VERSION = 11.0.5;
+        MARKETING_VERSION = 11.0.6;
         PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad;
         PRODUCT_NAME = "$(TARGET_NAME)";
       };
@@ -557,11 +557,11 @@
       buildSettings = {
         CODE_SIGN_STYLE = Automatic;
         ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-        CURRENT_PROJECT_VERSION = 32;
+        CURRENT_PROJECT_VERSION = 33;
         GENERATE_INFOPLIST_FILE = NO;
         INFOPLIST_FILE = App/Info.plist;
         LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-        MARKETING_VERSION = 11.0.5;
+        MARKETING_VERSION = 11.0.6;
         PRODUCT_BUNDLE_IDENTIFIER = app.plusone.ipad;
         PRODUCT_NAME = "$(TARGET_NAME)";
       };
