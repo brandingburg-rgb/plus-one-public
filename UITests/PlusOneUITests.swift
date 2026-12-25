@@ -538,7 +538,11 @@ final class PlusOneUITests: XCTestCase {
         capture("09 Voice next")
     }
 
-    func testVoiceCancellationRestoresOnlyTheTrackItPaused() {
+    /// P0 (Build 33): a voice turn only DUCKS the music; it must never pause it.
+    /// Cancelling the turn therefore leaves the same track playing. The previous
+    /// version of this test asserted the opposite (music paused for the turn and
+    /// was restored on cancel) — that was exactly the "music stops" bug.
+    func testVoiceCancellationKeepsMusicPlayingOnTheSameTrack() {
         let app = launchVoice("", extra: ["--voice-hold"])
         let voice = app.buttons["voice.button"]
         let cancel = app.buttons["Отменить"]
@@ -547,7 +551,9 @@ final class PlusOneUITests: XCTestCase {
         XCTAssertTrue(pause.waitForExistence(timeout: 8))
         voice.tap()
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
-        XCTAssertTrue(play.exists)
+        // The music keeps playing (ducked) while the turn is active.
+        XCTAssertTrue(pause.exists, "music must keep playing during a voice turn")
+        XCTAssertFalse(play.exists, "a voice turn must never pause the music")
         cancel.tap()
         XCTAssertTrue(pause.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Тестовый трек A"].exists)
@@ -557,7 +563,8 @@ final class PlusOneUITests: XCTestCase {
         app.buttons["Следующий трек"].tap()
         XCTAssertTrue(app.staticTexts["Тестовый трек B"].waitForExistence(timeout: 5))
         cancel.tap()
-        XCTAssertTrue(play.waitForExistence(timeout: 5))
+        // Cancelling must not stop the music or switch away from the new track.
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Тестовый трек B"].exists)
     }
 
