@@ -1,0 +1,150 @@
+# +ONE — Codemagic port of the personal local-voice (Дмитрий) pipeline.
+#
+# This mirrors .github/workflows/ipad-local-voice.yml one-to-one. GitHub Actions
+# stays in the repository as the backup build path; this file only adds an
+# equivalent Codemagic workflow that runs on the FREE Apple silicon M2 Mac mini.
+#
+# It builds the personal, non-commercial +ONE app whose PRIMARY voice is the
+# local Дмитрий Piper model, and delivers the result ENCRYPTED so that only the
+# owner can open the IPA.
+#
+# PERMANENT REQUIREMENTS for every personal build (do not weaken):
+#   1. Дмитрий (Piper ru_RU-dmitri-medium) is the default voice.
+#   2. The voice runs fully locally: no internet, VPN or paid API is used by it.
+#   3. The model and every required runtime component are embedded in the build.
+#   4. Apple TTS is only the emergency fallback, never the expected result.
+#   5. A build without Дмитрий is a FAILURE: the release step fails the run if
+#      the model or the linked engine symbols (SherpaOnnxCreateOfflineTts /
+#      OrtGetApiBase) are missing.
+#   6. Before any public or commercial distribution a TTS license audit is
+#      mandatory (see PROJECT_STATUS.md / HANDOFF.md).
+#
+# LICENSING — PERSONAL USE ONLY, NOT FOR DISTRIBUTION:
+#   The build statically links the GPLv3 eSpeak NG phonemizer embedded in the
+#   official sherpa-onnx v1.13.6 iOS XCFramework, plus Microsoft ONNX Runtime
+#   (the sherpa framework only references it, it does not contain it), and
+#   embeds the approved Piper weights. Because this repository is PUBLIC, the
+#   packaged Release ZIP is AES-256 encrypted with an owner-only key (Codemagic
+#   secret variables) BEFORE any artifact is collected, and only the ciphertext
+#   is published, so no usable copy is conveyed to third parties. Do NOT create
+#   a public release from it. The public `ipad-ci.yml` pipeline keeps Apple TTS
+#   and downloads none of these components.
+#
+# DELIVERY: only `PlusOne-Release.zip.enc` (ciphertext), its SHA-256 manifest and
+# the build logs are published. The plaintext ZIP is deleted on the runner and
+# is never listed in `artifacts:`. Decrypt locally with scripts/fetch-ipa.ps1
+# (provider "codemagic"); the key never leaves the owner's machine.
+
+workflows:
+  plusone-ios-unsigned:
+    name: +ONE iPadOS unsigned (personal Dmitri)
+    # FREE tier instance only. mac_mini_m4/linux/windows require billing.
+    instance_type: mac_mini_m2
+    # The Release build + the best-effort simulator checks fit well inside this.
+    max_build_duration: 75
+
+    environment:
+      # Xcode 26.3 mirrors the toolchain pinned in the GitHub Actions pipeline.
+      # If Codemagic reports that 26.3 has no matching machine, change this to
+      # `latest` (27.x) — the build script itself is Xcode-version agnostic.
+      xcode: 26.3
+      # Owner-only AES-256-CBC delivery key/IV. Create this group in the
+      # Codemagic app (Environment variables) and mark both values as Secret.
+      groups:
+        - plusone_delivery
+      vars:
+        SHERPA_ZIP_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/xcframework/sherpa-onnx-v1.13.6-ios-static.xcframework.zip
+        SHERPA_ZIP_SHA256: 0b8c880357e653af18c5f9c6e8b3c045e85b98403c00ff25692a1261d31aa332
+        # The sherpa-onnx static framework says `SHERPA_ONNXRUNTIME_VERSION=1.27.1`
+        # and references ONNX Runtime without containing it, so ORT's matching
+        # static XCFramework is pinned and verified here as well.
+        ORT_ZIP_URL: https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.27.1/onnxruntime-ios-static-xcframework-1.27.1.xcframework.zip
+        ORT_ZIP_SHA256: 985deaff345c7bcfbe4979b2daeec09d7a745b1e9cb73f37f4077364eb578e62
+        MODEL_TAR_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium.tar.bz2
+        MODEL_TAR_SHA256: c86d0803737de13d441923ff3b3f309482fab8d7af3ec85949942809eb9a3660
+
+    scripts:
+      - name: Report the toolchain
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          echo "Build directory: $CM_BUILD_DIR"
+
+      - name: Fetch and verify the sherpa-onnx iOS runtime
+        script: |
+          set -euo pipefail
+          curl -fsSL "$SHERPA_ZIP_URL" -o sherpa.zip
+          echo "$SHERPA_ZIP_SHA256  sherpa.zip" | shasum -a 256 -c -
+          unzip -q sherpa.zip -d sherpa
+
+      - name: Fetch and verify the ONNX Runtime iOS runtime
+        script: |
+          set -euo pipefail
+          curl -fsSL "$ORT_ZIP_URL" -o onnxruntime.zip
+          echo "$ORT_ZIP_SHA256  onnxruntime.zip" | shasum -a 256 -c -
+          unzip -q onnxruntime.zip -d onnxruntime
+
+      - name: Fetch and verify the approved Dmitri weights
+        script: |
+          set -euo pipefail
+          curl -fsSL "$MODEL_TAR_URL" -o model.tar.bz2
+          echo "$MODEL_TAR_SHA256  model.tar.bz2" | shasum -a 256 -c -
+          mkdir -p model
+          tar -xjf model.tar.bz2 -C model --strip-components=1
+
+      - name: Build and package the local-voice Release
+        script: |
+          set -euo pipefail
+          bash scripts/test-ipad-local-voice.sh release \
+            "$CM_BUILD_DIR/sherpa/sherpa-onnx.xcframework" \
+            "$CM_BUILD_DIR/onnxruntime/onnxruntime.xcframework" \
+            "$CM_BUILD_DIR/model"
+
+      - name: Encrypt the Release ZIP for owner-only delivery
+        script: |
+          set -euo pipefail
+          plain=artifacts/local-voice/PlusOne-Release.zip
+          enc=artifacts/local-voice/PlusOne-Release.zip.enc
+          test -f "$plain" || { echo "the Release ZIP is missing" >&2; exit 5; }
+          test -n "${LOCAL_VOICE_AES_KEY:-}" && test -n "${LOCAL_VOICE_AES_IV:-}" \
+            || { echo "delivery secrets LOCAL_VOICE_AES_KEY/IV are not set" >&2; exit 5; }
+          # AES-256-CBC with an explicit key and IV: no KDF is involved, so the
+          # ciphertext is byte-identical under the runner's LibreSSL and the
+          # owner's OpenSSL 3, and the owner can always decrypt it.
+          openssl enc -aes-256-cbc -K "$LOCAL_VOICE_AES_KEY" -iv "$LOCAL_VOICE_AES_IV" -nosalt \
+            -in "$plain" -out "$enc"
+          openssl enc -d -aes-256-cbc -K "$LOCAL_VOICE_AES_KEY" -iv "$LOCAL_VOICE_AES_IV" -nosalt \
+            -in "$enc" -out /tmp/roundtrip.zip
+          cmp "$plain" /tmp/roundtrip.zip
+          rm -f /tmp/roundtrip.zip
+          echo "encryption round-trip verified"
+          shasum -a 256 "$plain" "$enc" | tee artifacts/local-voice/sha256.txt
+
+      - name: Remove the plaintext Release ZIP before any upload
+        script: |
+          set -euo pipefail
+          rm -f artifacts/local-voice/PlusOne-Release.zip
+
+      - name: Run the shared regression suite on a simulator (best-effort)
+        script: |
+          set -euo pipefail
+          bash scripts/test-ipad-local-voice.sh checks \
+            "$CM_BUILD_DIR/sherpa/sherpa-onnx.xcframework" \
+            "$CM_BUILD_DIR/onnxruntime/onnxruntime.xcframework" \
+            "$CM_BUILD_DIR/model"
+        # Best-effort, exactly like the GitHub pipeline: the Release and its
+        # symbol proof above are the deliverable, the simulator suite only
+        # reports regressions and must not hide the encrypted artifact.
+        ignore_failure: true
+
+    # Only the ciphertext, its hash manifest and the logs. The plaintext ZIP is
+    # deliberately NOT listed and is deleted above, so it can never be published.
+    artifacts:
+      - artifacts/local-voice/PlusOne-Release.zip.enc
+      - artifacts/local-voice/sha256.txt
+      - artifacts/local-voice/*.log
+      - artifacts/local-voice/*.txt
+      - artifacts/local-voice/*.json
+
+    # No `triggering:` section on purpose: builds are started manually only, so
+    # nothing runs and no free minutes are spent on pushes.
